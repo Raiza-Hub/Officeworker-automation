@@ -1,5 +1,5 @@
 import { v } from "convex/values";
-import { mutation, query } from "./_generated/server";
+import { internalQuery, mutation, query } from "./_generated/server";
 import {
   createEmptyWorkflowGraph,
   workflowGraphSchema,
@@ -71,6 +71,16 @@ export const listMine = query({
   },
 });
 
+
+export const getForOwner = internalQuery({
+  args: { id: v.id("workflows"), ownerSubject: v.string() },
+  returns: v.union(v.null(), v.object({ _id: v.id("workflows"), ownerSubject: v.string() })),
+  handler: async (ctx, args) => {
+    const workflow = await ctx.db.get(args.id);
+    if (!workflow || workflow.ownerSubject !== args.ownerSubject) return null;
+    return { _id: workflow._id, ownerSubject: workflow.ownerSubject };
+  },
+});
 export const get = query({
   args: { id: v.id("workflows") },
   returns: v.union(

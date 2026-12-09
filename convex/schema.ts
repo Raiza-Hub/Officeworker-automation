@@ -60,4 +60,32 @@ export default defineSchema({
     status: v.union(v.literal("pending"), v.literal("uploaded")),
     createdAt: v.number(),
   }).index("by_file_version", ["fileId", "version"]),
+
+  workflowChatMessages: defineTable({
+    ownerSubject: v.string(),
+    workflowId: v.id("workflows"),
+    role: v.union(v.literal("user"), v.literal("assistant")),
+    text: v.string(),
+    attachments: v.optional(
+      v.array(
+        v.object({
+          key: v.string(),
+          name: v.string(),
+          mediaType: v.string(),
+          size: v.number(),
+        }),
+      ),
+    ),
+    createdAt: v.number(),
+  }).index("by_workflow", ["workflowId"]),
+
+  chatAttachments: defineTable({
+    ownerSubject: v.string(),
+    workflowId: v.id("workflows"),
+    name: v.string(),
+    mediaType: v.string(),
+    size: v.number(),
+    objectKey: v.string(),
+    createdAt: v.number(),
+  }).index("by_workflow", ["workflowId"]),
 });

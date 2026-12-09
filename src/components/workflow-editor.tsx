@@ -2,7 +2,7 @@
 
 import { useMutation, useQuery } from "convex/react";
 import Link from "next/link";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import {
   Background,
   BackgroundVariant,
@@ -20,7 +20,8 @@ import {
   type OnSelectionChangeParams,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { Maximize, Plus, Search, X, ZoomIn, ZoomOut } from "lucide-react";
+import { Maximize, Plus, Search, Sparkles, X, ZoomIn, ZoomOut } from "lucide-react";
+import { WorkflowChatPanel } from "@/components/ai-chat/workflow-chat-panel";
 import { api } from "@convex/_generated/api";
 import type { Id } from "@convex/_generated/dataModel";
 import { WorkflowNodeCard } from "@/components/workflow-node";
@@ -36,6 +37,7 @@ import {
   type WorkflowNodeData,
   type WorkflowNodeType,
 } from "@/lib/workflow-graph";
+import type { WorkflowGraph } from "@/lib/workflow-graph";
 import { cn } from "@/lib/utils";
 
 type RFNode = Node<WorkflowNodeData, WorkflowNodeType>;
@@ -127,6 +129,7 @@ function WorkflowEditorInner({ workflowId }: { workflowId: string }) {
   const [saveState, setSaveState] = useState<"idle" | "saving" | "saved" | "error">("idle");
   const [saveError, setSaveError] = useState<string | null>(null);
   const [name, setName] = useState("");
+  const [chatOpen, setChatOpen] = useState(false);
 
   if (workflow && hydratedFor !== workflow._id) {
     const parsed = workflowGraphSchema.safeParse(workflow.graph);
@@ -223,6 +226,31 @@ function WorkflowEditorInner({ workflowId }: { workflowId: string }) {
     }
   };
 
+  const getGraph = useCallback(() => {
+    return {
+      nodes: nodes.map(({ id: nodeId, type, position, data }) => ({
+        id: nodeId,
+        type: type as WorkflowNodeType,
+        position,
+        data,
+      })),
+      edges: edges.map(({ id: edgeId, source, target, sourceHandle, targetHandle }) => ({
+        id: edgeId,
+        source,
+        target,
+        sourceHandle: sourceHandle ?? undefined,
+        targetHandle: targetHandle ?? undefined,
+      })),
+    } as WorkflowGraph;
+  }, [nodes, edges]);
+
+  const applyGraphToCanvas = useCallback((graph: { nodes: Array<{ id: string; type: WorkflowNodeType; position: { x: number; y: number }; data: WorkflowNodeData }>; edges: Array<{ id: string; source: string; target: string; sourceHandle?: string; targetHandle?: string }> }) => {
+    setNodes(toFlowNodes(graph.nodes));
+    setEdges(toFlowEdges(graph.edges));
+    setSaveState("idle");
+    setSaveError(null);
+  }, []);
+
   if (workflow === undefined) {
     return <main className="flex min-h-svh items-center justify-center p-6 text-sm text-muted-foreground">Loading workflow…</main>;
   }
@@ -275,6 +303,28 @@ function WorkflowEditorInner({ workflowId }: { workflowId: string }) {
         </ReactFlow>
 
         <NodeLibrary onAdd={addNode} />
+
+        {!chatOpen ? (
+          <button
+            type="button"
+            onClick={() => setChatOpen(true)}
+            className="fixed bottom-6 right-6 z-30 flex size-12 items-center justify-center rounded-full border border-white/10 bg-[#252525] text-white shadow-lg transition-transform hover:scale-105 hover:bg-[#303030] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400/70"
+            aria-label="Open AI assistant"
+            title="Open AI assistant"
+          >
+            <Sparkles className="size-5" />
+          </button>
+        ) : null}
+
+        {chatOpen ? (
+          <WorkflowChatPanel
+            workflowId={id}
+            workflowName={name}
+            getGraph={getGraph}
+            onApplyGraph={applyGraphToCanvas}
+            onClose={() => setChatOpen(false)}
+          />
+        ) : null}
 
         {selectedNode ? (
           <NodeConfigPanel
