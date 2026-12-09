@@ -5,10 +5,13 @@ import Link from "next/link";
 import { useCallback, useMemo, useState } from "react";
 import {
   Background,
-  Controls,
-  MiniMap,
+  BackgroundVariant,
+  Panel,
   ReactFlow,
+  ReactFlowProvider,
   addEdge,
+  useReactFlow,
+  useViewport,
   type Connection,
   type Edge,
   type Node,
@@ -17,11 +20,11 @@ import {
   type OnSelectionChangeParams,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
+import { Maximize, Plus, Search, X, ZoomIn, ZoomOut } from "lucide-react";
 import { api } from "@convex/_generated/api";
 import type { Id } from "@convex/_generated/dataModel";
-import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
 import { WorkflowNodeCard } from "@/components/workflow-node";
+import { NodeIcon, nodeLabel, nodeVisuals } from "@/components/node-icon";
 import {
   createWorkflowNode,
   isGoalBearingType,
@@ -32,25 +35,23 @@ import {
   type WorkflowNodeData,
   type WorkflowNodeType,
 } from "@/lib/workflow-graph";
+import { cn } from "@/lib/utils";
 
 type RFNode = Node<WorkflowNodeData, WorkflowNodeType>;
-
-const nodeLabels: Record<WorkflowNodeType, string> = {
-  trigger: "Trigger",
-  input: "Input",
-  "browser-task": "Browser Task",
-  file: "File",
-  "process-file": "Process File",
-  "llm-step": "LLM Step",
-  condition: "Condition",
-  loop: "Loop",
-  "human-approval": "Human Approval",
-  output: "Output",
-};
 
 const nodeTypes = Object.fromEntries(
   workflowNodeTypes.map((type) => [type, WorkflowNodeCard]),
 ) as Record<WorkflowNodeType, typeof WorkflowNodeCard>;
+
+// Node library groups (FlowAI-style collapsible sections).
+const nodeGroups: Array<{ name: string; types: WorkflowNodeType[] }> = [
+  { name: "Flow", types: ["trigger", "input", "output"] },
+  { name: "Browser", types: ["browser-task"] },
+  { name: "AI", types: ["llm-step"] },
+  { name: "Files", types: ["file", "process-file"] },
+  { name: "Logic", types: ["condition", "loop"] },
+  { name: "Governance", types: ["human-approval"] },
+];
 
 function toFlowNodes(nodes: Array<{ id: string; type: WorkflowNodeType; position: { x: number; y: number }; data: WorkflowNodeData }>): RFNode[] {
   return nodes.map((node) => ({
@@ -75,7 +76,44 @@ function nodeId() {
 
 const inputTypes: CustomInputType[] = ["text", "number", "secret", "file"];
 
+const fieldClass =
+  "w-full rounded-md border border-border bg-white px-3 py-2 text-sm text-foreground outline-none transition-shadow placeholder:text-muted-foreground focus:ring-2 focus:ring-blue-400/35";
+
+function CanvasToolbar() {
+  const { zoomIn, zoomOut, fitView } = useReactFlow();
+  const zoom = useViewport().zoom;
+  const buttonClass =
+    "flex size-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40";
+  return (
+    <Panel position="bottom-center">
+      <div className="workflow-floating-surface flex items-center gap-1 rounded-lg border border-border bg-background p-1.5">
+        <button type="button" className={buttonClass} onClick={() => zoomOut({ duration: 150 })} aria-label="Zoom out">
+          <ZoomOut className="size-4" />
+        </button>
+        <span className="min-w-12 text-center text-xs font-medium tabular-nums text-foreground">
+          {Math.round(zoom * 100)}%
+        </span>
+        <button type="button" className={buttonClass} onClick={() => zoomIn({ duration: 150 })} aria-label="Zoom in">
+          <ZoomIn className="size-4" />
+        </button>
+        <span className="mx-1 h-5 w-px bg-border" />
+        <button type="button" className={buttonClass} onClick={() => fitView({ duration: 200 })} aria-label="Fit view">
+          <Maximize className="size-4" />
+        </button>
+      </div>
+    </Panel>
+  );
+}
+
 export function WorkflowEditor({ workflowId }: { workflowId: string }) {
+  return (
+    <ReactFlowProvider>
+      <WorkflowEditorInner workflowId={workflowId} />
+    </ReactFlowProvider>
+  );
+}
+
+function WorkflowEditorInner({ workflowId }: { workflowId: string }) {
   const id = workflowId as Id<"workflows">;
   const workflow = useQuery(api.workflows.get, { id });
   const saveGraph = useMutation(api.workflows.saveGraph);
@@ -207,55 +245,161 @@ export function WorkflowEditor({ workflowId }: { workflowId: string }) {
         <div className="flex items-center gap-3">
           {saveState === "saved" ? <span className="text-xs text-muted-foreground">Saved</span> : null}
           {saveState === "error" && saveError ? <span className="max-w-md truncate text-xs text-destructive" title={saveError}>{saveError}</span> : null}
-          <Button onClick={() => void onSave()} disabled={saveState === "saving"}>{saveState === "saving" ? "Saving…" : "Save"}</Button>
+          <button
+            type="button"
+            onClick={() => void onSave()}
+            disabled={saveState === "saving"}
+            className="rounded-lg bg-black px-4 py-2 text-sm font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+          >
+            {saveState === "saving" ? "Saving…" : "Save"}
+          </button>
         </div>
       </header>
 
-      <div className="flex min-h-0 flex-1">
-        <aside className="flex w-56 flex-col gap-2 border-r p-3">
-          <p className="px-1 text-xs font-medium text-muted-foreground">Add node</p>
-          {workflowNodeTypes.map((type) => (
-            <Button key={type} variant="outline" className="justify-start" onClick={() => addNode(type)}>
-              {nodeLabels[type]}
-            </Button>
-          ))}
-        </aside>
+      <div className="relative min-h-0 flex-1">
+        <ReactFlow<RFNode, Edge>
+          className="workflow-canvas"
+          nodes={nodes}
+          edges={edges}
+          nodeTypes={nodeTypes}
+          onNodesChange={onNodesChange}
+          onEdgesChange={onEdgesChange}
+          onConnect={onConnect}
+          onSelectionChange={onSelectionChange}
+          deleteKeyCode={["Backspace", "Delete"]}
+          fitView
+        >
+          <Background variant={BackgroundVariant.Dots} gap={14} size={1} color="#d2d2d2" />
+          <CanvasToolbar />
+        </ReactFlow>
 
-        <div className="min-h-0 min-w-0 flex-1">
-          <ReactFlow<RFNode, Edge>
-            nodes={nodes}
-            edges={edges}
-            nodeTypes={nodeTypes}
-            onNodesChange={onNodesChange}
-            onEdgesChange={onEdgesChange}
-            onConnect={onConnect}
-            onSelectionChange={onSelectionChange}
-            deleteKeyCode={["Backspace", "Delete"]}
-            fitView
-          >
-            <Background />
-            <MiniMap />
-            <Controls />
-          </ReactFlow>
-        </div>
+        <NodeLibrary onAdd={addNode} />
 
-        <aside className="w-96 overflow-y-auto border-l p-4">
-          {selectedNode ? (
-            <NodePanel node={selectedNode} onChange={updateSelected} onDelete={() => { setNodes((c) => c.filter((n) => n.id !== selectedNode.id)); setEdges((c) => c.filter((e) => e.source !== selectedNode.id && e.target !== selectedNode.id)); setSelectedNodeId(null); }} />
-          ) : (
-            <div className="text-sm text-muted-foreground">Select a node to configure it.</div>
-          )}
-        </aside>
+        {selectedNode ? (
+          <NodeConfigPanel
+            key={selectedNode.id}
+            node={selectedNode}
+            onChange={updateSelected}
+            onClose={() => setSelectedNodeId(null)}
+            onDelete={() => {
+              setNodes((c) => c.filter((n) => n.id !== selectedNode.id));
+              setEdges((c) => c.filter((e) => e.source !== selectedNode.id && e.target !== selectedNode.id));
+              setSelectedNodeId(null);
+            }}
+          />
+        ) : null}
       </div>
     </main>
   );
 }
 
-function NodePanel({ node, onChange, onDelete }: { node: RFNode; onChange: (updater: (data: WorkflowNodeData) => WorkflowNodeData) => void; onDelete: () => void }) {
+function NodeLibrary({ onAdd }: { onAdd: (type: WorkflowNodeType) => void }) {
+  const [query, setQuery] = useState("");
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+
+  const toggle = (name: string) => {
+    setCollapsed((current) => {
+      const next = new Set(current);
+      if (next.has(name)) {
+        next.delete(name);
+      } else {
+        next.add(name);
+      }
+      return next;
+    });
+  };
+
+  const q = query.trim().toLowerCase();
+  const groups = nodeGroups
+    .map((group) => ({
+      ...group,
+      types: q
+        ? group.types.filter((type) => nodeLabel(type).toLowerCase().includes(q) || type.includes(q))
+        : group.types,
+    }))
+    .filter((group) => group.types.length > 0);
+
+  return (
+    <aside className="workflow-floating-surface workflow-node-library absolute left-4 top-4 z-10 flex max-h-[calc(100%-2rem)] w-[19rem] flex-col overflow-hidden rounded-xl border border-border bg-background">
+      <div className="flex flex-col gap-2.5 border-b border-border/70 px-3.5 py-3">
+        <p className="text-sm font-semibold text-foreground">Nodes</p>
+        <label className="relative">
+          <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search nodes..."
+            className="w-full rounded-md border border-border bg-white py-2 pl-9 pr-3 text-sm outline-none transition-shadow placeholder:text-muted-foreground focus:ring-2 focus:ring-blue-400/35"
+          />
+        </label>
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3 pt-1.5">
+        {groups.map((group) => {
+          const isCollapsed = collapsed.has(group.name);
+          return (
+            <div key={group.name} className="py-1">
+              <button
+                type="button"
+                onClick={() => toggle(group.name)}
+                className="flex w-full items-center gap-1.5 rounded-md px-2 py-2 text-left text-[13px] font-medium text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground"
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  className={cn("size-3.5 transition-transform", isCollapsed ? "" : "rotate-90")}
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="m9 18 6-6-6-6" />
+                </svg>
+                {group.name}
+              </button>
+              {!isCollapsed ? (
+                <div className="mt-0.5 flex flex-col">
+                  {group.types.map((type) => (
+                    <button
+                      key={type}
+                      type="button"
+                      onClick={() => onAdd(type)}
+                      className="flex min-h-9 items-center gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-muted/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/35"
+                    >
+                      <NodeIcon type={type} className="size-3.5" chipClassName="size-5 rounded-sm" />
+                      <span className="text-[13px] text-foreground">{nodeLabel(type)}</span>
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+          );
+        })}
+        {groups.length === 0 ? (
+          <p className="px-2 py-4 text-xs text-muted-foreground">No nodes match “{query}”.</p>
+        ) : null}
+      </div>
+    </aside>
+  );
+}
+
+function NodeConfigPanel({
+  node,
+  onChange,
+  onClose,
+  onDelete,
+}: {
+  node: RFNode;
+  onChange: (updater: (data: WorkflowNodeData) => WorkflowNodeData) => void;
+  onClose: () => void;
+  onDelete: () => void;
+}) {
+  const nodeType = node.type as WorkflowNodeType;
   const data = node.data as WorkflowNodeData & { goal?: string; allowedOrigins?: string; triggerKind?: string };
-  const hasGoal = isGoalBearingType(node.type as WorkflowNodeType);
-  const isBrowserTask = node.type === "browser-task";
+  const hasGoal = isGoalBearingType(nodeType);
+  const isBrowserTask = nodeType === "browser-task";
+  const isTrigger = nodeType === "trigger";
   const inputs = (data.inputs ?? []) as CustomInput[];
+  const visual = nodeVisuals[nodeType];
 
   const setField = (patch: Partial<WorkflowNodeData & { goal: string; allowedOrigins: string; triggerKind: "manual" | "schedule" }>) => {
     onChange((current) => ({ ...current, ...patch } as WorkflowNodeData));
@@ -286,78 +430,203 @@ function NodePanel({ node, onChange, onDelete }: { node: RFNode; onChange: (upda
   };
 
   return (
-    <div className="flex flex-col gap-4">
-      <div>
-        <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{nodeLabels[node.type as WorkflowNodeType]}</p>
-        <p className="mt-1 text-xs text-muted-foreground">Node id: {node.id}</p>
+    <aside className="workflow-floating-surface workflow-config-panel absolute right-4 top-4 z-10 flex max-h-[calc(100%-2rem)] w-[21rem] flex-col overflow-hidden rounded-xl border border-border bg-background">
+      <div className="flex items-start gap-3 border-b border-border/70 px-3.5 py-3">
+        <span className={cn("flex size-8 shrink-0 items-center justify-center rounded-md", visual.chipClass)}>
+          {(() => {
+            const Icon = visual.icon;
+            return <Icon className="size-4.5" />;
+          })()}
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2">
+            <p className="truncate text-sm font-semibold text-foreground">{data.label || nodeLabel(nodeType)}</p>
+          </div>
+          <p className="mt-0.5 truncate text-xs text-muted-foreground">{nodeLabel(nodeType)} · Workflow node</p>
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          className="flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/35"
+          aria-label="Close panel"
+        >
+          <X className="size-4" />
+        </button>
       </div>
 
-      <label className="flex flex-col gap-1 text-sm">
-        <span className="font-medium">Label</span>
-        <input className="rounded-md border bg-transparent px-3 py-2 outline-none focus:ring-2 focus:ring-ring" value={data.label} onChange={(e) => setField({ label: e.target.value })} />
-      </label>
-
-      {node.type === "trigger" ? (
-        <label className="flex flex-col gap-1 text-sm">
-          <span className="font-medium">Trigger</span>
-          <select className="rounded-md border bg-transparent px-3 py-2" value={(data as { triggerKind?: string }).triggerKind ?? "manual"} onChange={(e) => setField({ triggerKind: e.target.value as "manual" | "schedule" })}>
-            <option value="manual">Manual</option>
-            <option value="schedule">Schedule</option>
-          </select>
+      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-3.5">
+        <label className="flex flex-col gap-1.5">
+          <span className="text-sm font-medium text-foreground">Label</span>
+          <input className={fieldClass} value={data.label} onChange={(e) => setField({ label: e.target.value })} />
         </label>
-      ) : null}
 
-      {hasGoal ? (
-        <label className="flex flex-col gap-1 text-sm">
-          <span className="font-medium">Goal <span className="font-normal text-muted-foreground">(required)</span></span>
-          <textarea className="min-h-24 rounded-md border bg-transparent px-3 py-2 outline-none focus:ring-2 focus:ring-ring" value={(data as { goal: string }).goal} onChange={(e) => setField({ goal: e.target.value })} placeholder="Describe what this node should do" />
-          <span className="text-xs text-muted-foreground">Required for this node (cannot be removed).</span>
-        </label>
-      ) : null}
+        {isTrigger ? (
+          <label className="flex flex-col gap-1.5">
+            <span className="text-sm font-medium text-foreground">Trigger</span>
+            <select
+              className={cn(fieldClass, "appearance-none")}
+              value={data.triggerKind ?? "manual"}
+              onChange={(e) => setField({ triggerKind: e.target.value as "manual" | "schedule" })}
+            >
+              <option value="manual">Manual</option>
+              <option value="schedule">Schedule</option>
+            </select>
+          </label>
+        ) : null}
 
-      {isBrowserTask ? (
-        <label className="flex flex-col gap-1 text-sm">
-          <span className="font-medium">Allowed origin <span className="font-normal text-muted-foreground">(comma-separated)</span></span>
-          <input className="rounded-md border bg-transparent px-3 py-2 outline-none focus:ring-2 focus:ring-ring" value={(data as { allowedOrigins: string }).allowedOrigins} onChange={(e) => setField({ allowedOrigins: e.target.value })} placeholder="example.com, *.example.com" />
-          <span className="text-xs text-muted-foreground">Comma-separated origins. Leave empty if unused.</span>
-        </label>
-      ) : null}
+        {hasGoal ? (
+          <label className="flex flex-col gap-1.5">
+            <span className="text-sm font-medium text-foreground">
+              Goal <span className="font-normal text-muted-foreground">· required</span>
+            </span>
+            <textarea
+              className={cn(fieldClass, "min-h-24 resize-y leading-relaxed")}
+              value={data.goal}
+              onChange={(e) => setField({ goal: e.target.value })}
+              placeholder="Describe what this node should do"
+            />
+            <span className="text-xs text-muted-foreground">Editable but cannot be removed.</span>
+          </label>
+        ) : null}
 
-      <div className="flex flex-col gap-2">
-        <div className="flex items-center justify-between">
-          <span className="text-sm font-medium">Inputs</span>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          {inputTypes.map((type) => (
-            <Button key={type} type="button" variant="secondary" size="sm" onClick={() => addInput(type)}>
-              + {type}
-            </Button>
-          ))}
-        </div>
-        <div className="flex flex-col gap-2">
-          {inputs.map((input) => (
-            <Card key={input.id} className="gap-2 p-3">
-              <div className="flex items-center gap-2">
-                <input className="min-w-0 flex-1 rounded-md border bg-transparent px-2 py-1 text-sm outline-none focus:ring-2 focus:ring-ring" value={input.label} onChange={(e) => updateInput(input.id, { label: e.target.value })} placeholder="Input name" />
-                <span className="rounded bg-muted px-2 py-1 text-xs text-muted-foreground">{input.type}</span>
-                <button type="button" className="text-xs text-muted-foreground hover:text-foreground" onClick={() => removeInput(input.id)} aria-label={`Delete ${input.label || input.type} input`}>Delete</button>
+        {isBrowserTask ? (
+          <label className="flex flex-col gap-1.5">
+            <span className="text-sm font-medium text-foreground">
+              Allowed origin <span className="font-normal text-muted-foreground">· comma-separated</span>
+            </span>
+            <input
+              className={fieldClass}
+              value={data.allowedOrigins}
+              onChange={(e) => setField({ allowedOrigins: e.target.value })}
+              placeholder="example.com, *.example.com"
+            />
+            <span className="text-xs text-muted-foreground">Built-in field, empty by default.</span>
+          </label>
+        ) : null}
+
+        <div className="flex flex-col gap-2.5 border-t border-border/70 pt-3.5">
+          <span className="text-sm font-semibold text-foreground">Inputs</span>
+          <div className="flex flex-wrap gap-1.5">
+            {inputTypes.map((type) => (
+              <button
+                key={type}
+                type="button"
+                onClick={() => addInput(type)}
+                className="flex items-center gap-1 rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+              >
+                <Plus className="size-3" />
+                {type.charAt(0).toUpperCase() + type.slice(1)}
+              </button>
+            ))}
+          </div>
+          <div className="flex flex-col gap-2">
+            {inputs.map((input) => (
+              <div key={input.id} className="rounded-lg border border-border/80 bg-muted/40 p-2.5">
+                <div className="flex items-center gap-2">
+                  <input
+                    className="min-w-0 flex-1 rounded-md border border-border bg-background px-2 py-1.5 text-sm outline-none transition-shadow placeholder:text-muted-foreground focus:ring-2 focus:ring-blue-400/35"
+                    value={input.label}
+                    onChange={(e) => updateInput(input.id, { label: e.target.value })}
+                    placeholder="Input name"
+                  />
+                  <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-semibold text-muted-foreground">
+                    {input.type}
+                  </span>
+                  <button
+                    type="button"
+                    className="text-xs text-muted-foreground transition-colors hover:text-destructive"
+                    onClick={() => removeInput(input.id)}
+                    aria-label={`Delete ${input.label || input.type} input`}
+                  >
+                    <X className="size-3.5" />
+                  </button>
+                </div>
+                <input
+                  className="mt-1.5 w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm outline-none transition-shadow placeholder:text-muted-foreground focus:ring-2 focus:ring-blue-400/35"
+                  type={input.type === "number" ? "number" : input.type === "secret" ? "password" : "text"}
+                  value={input.value}
+                  onChange={(e) => updateInput(input.id, { value: e.target.value })}
+                  placeholder={input.type === "file" ? "File reference" : input.type === "secret" ? "••••••••" : "Value"}
+                />
               </div>
-              <input
-                className="rounded-md border bg-transparent px-2 py-1 text-sm outline-none focus:ring-2 focus:ring-ring"
-                type={input.type === "number" ? "number" : input.type === "secret" ? "password" : "text"}
-                value={input.value}
-                onChange={(e) => updateInput(input.id, { value: e.target.value })}
-                placeholder={input.type === "file" ? "File reference" : "Value"}
-              />
-            </Card>
-          ))}
-          {inputs.length === 0 ? <p className="text-xs text-muted-foreground">No custom inputs.</p> : null}
+            ))}
+            {inputs.length === 0 ? (
+              <p className="text-xs text-muted-foreground">No custom inputs yet.</p>
+            ) : null}
+          </div>
         </div>
       </div>
 
-      <div className="border-t pt-4">
-        <Button variant="destructive" size="sm" onClick={onDelete}>Delete node</Button>
+      <div className="border-t border-border/70 bg-white p-3">
+        <button
+          type="button"
+          onClick={onDelete}
+          className="w-full rounded-md border border-border px-3 py-2 text-sm font-medium text-muted-foreground transition-colors hover:border-destructive/30 hover:bg-destructive/5 hover:text-destructive"
+        >
+          Delete node
+        </button>
       </div>
-    </div>
+    </aside>
+  );
+}
+
+// Static preview harness for design iteration (no Convex/persistence).
+export function WorkflowEditorPreview() {
+  const [nodes, setNodes] = useState<RFNode[]>(() =>
+    toFlowNodes([
+      { id: "n1", type: "trigger", position: { x: 60, y: 120 }, data: { label: "Webhook Trigger", triggerKind: "manual", inputs: [] } },
+      { id: "n2", type: "browser-task", position: { x: 380, y: 40 }, data: { label: "Fetch Inbox", goal: "Open the support inbox and list unread emails", allowedOrigins: "mail.example.com", inputs: [{ id: "i1", label: "Password", type: "secret", value: "hunter2" }] } },
+      { id: "n3", type: "llm-step", position: { x: 380, y: 240 }, data: { label: "Classify Email", goal: "Classify the email into urgent, billing, or feature request", inputs: [] } },
+      { id: "n4", type: "condition", position: { x: 700, y: 40 }, data: { label: "Route by Type", goal: "Branch on the classifier output", inputs: [] } },
+      { id: "n5", type: "output", position: { x: 700, y: 240 }, data: { label: "Result", goal: "Write the category back", inputs: [] } },
+    ]),
+  );
+  const [edges, setEdges] = useState<Edge[]>(() => [
+    { id: "e1", source: "n1", target: "n2" },
+    { id: "e2", source: "n1", target: "n3" },
+    { id: "e3", source: "n2", target: "n4" },
+    { id: "e4", source: "n3", target: "n5" },
+  ]);
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+
+  const selectedNode = nodes.find((node) => node.id === selectedNodeId) ?? null;
+
+  return (
+    <main className="flex h-svh flex-col">
+      <div className="relative min-h-0 flex-1">
+        <ReactFlow<RFNode, Edge>
+          className="workflow-canvas"
+          nodes={nodes}
+          edges={edges}
+          nodeTypes={nodeTypes}
+          onNodesChange={(changes) => setNodes((current) => (changes as unknown as { applyTo: (n: RFNode[]) => RFNode[] }).applyTo(current))}
+          onEdgesChange={(changes) => setEdges((current) => (changes as unknown as { applyTo: (n: Edge[]) => Edge[] }).applyTo(current))}
+          onConnect={(connection: Connection) => setEdges((current) => addEdge({ ...connection, id: `e_${nodeId()}` }, current))}
+          onSelectionChange={({ nodes: selected }: OnSelectionChangeParams<RFNode, Edge>) => setSelectedNodeId(selected[0]?.id ?? null)}
+          deleteKeyCode={["Backspace", "Delete"]}
+          fitView
+        >
+          <Background variant={BackgroundVariant.Dots} gap={14} size={1} color="#d2d2d2" />
+          <CanvasToolbar />
+        </ReactFlow>
+        <NodeLibrary onAdd={(type) => {
+          const node = createWorkflowNode(type, nodeId(), { x: 100 + Math.random() * 300, y: 100 + Math.random() * 200 });
+          setNodes((current) => [...current, { ...node } as RFNode]);
+        }} />
+        {selectedNode ? (
+          <NodeConfigPanel
+            key={selectedNode.id}
+            node={selectedNode}
+            onChange={(updater) => setNodes((current) => current.map((n) => (n.id === selectedNode.id ? { ...n, data: updater(n.data) } : n)))}
+            onClose={() => setSelectedNodeId(null)}
+            onDelete={() => {
+              setNodes((c) => c.filter((n) => n.id !== selectedNode.id));
+              setEdges((c) => c.filter((e) => e.source !== selectedNode.id && e.target !== selectedNode.id));
+              setSelectedNodeId(null);
+            }}
+          />
+        ) : null}
+      </div>
+    </main>
   );
 }

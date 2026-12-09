@@ -2,36 +2,73 @@
 
 import { Handle, Position, type NodeProps } from "@xyflow/react";
 import type { WorkflowNodeData, WorkflowNodeType } from "@/lib/workflow-graph";
+import { cn } from "@/lib/utils";
+import { NodeIcon, nodeLabel } from "@/components/node-icon";
 
-const typeLabel: Record<WorkflowNodeType, string> = {
-  trigger: "Trigger",
-  input: "Input",
-  "browser-task": "Browser Task",
-  file: "File",
-  "process-file": "Process File",
-  "llm-step": "LLM Step",
-  condition: "Condition",
-  loop: "Loop",
-  "human-approval": "Human Approval",
-  output: "Output",
-};
+function subtitleFor(type: WorkflowNodeType, data: WorkflowNodeData): string {
+  const d = data as WorkflowNodeData & { goal?: string; allowedOrigins?: string; triggerKind?: string };
+  switch (type) {
+    case "trigger":
+      return d.triggerKind === "schedule" ? "Runs on a schedule" : "Started manually";
+    case "input":
+      return "Collects values for the run";
+    case "browser-task":
+      return d.allowedOrigins?.trim() ? d.allowedOrigins : "No origins set";
+    case "file":
+      return "File attachment";
+    case "process-file":
+    case "llm-step":
+    case "condition":
+    case "loop":
+    case "human-approval":
+    case "output":
+      return d.goal?.trim() ? d.goal : "No goal set yet";
+  }
+}
 
 export function WorkflowNodeCard({ type, data, selected }: NodeProps) {
   const nodeType = type as WorkflowNodeType;
   const d = data as WorkflowNodeData & { goal?: string; allowedOrigins?: string };
+  const isTrigger = nodeType === "trigger";
+
   return (
     <div
-      className={`min-w-48 rounded-lg border bg-card px-3 py-2 text-card-foreground shadow-sm ${selected ? "ring-2 ring-ring" : ""}`}
+      className={cn(
+        "w-64 rounded-lg border border-border/80 bg-white shadow-[0_2px_8px_rgba(0,0,0,0.06)] transition-shadow",
+        selected ? "border-blue-400 ring-2 ring-blue-400/20" : "",
+      )}
     >
-      <Handle type="target" position={Position.Left} className="!bg-muted-foreground" />
-      <div className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
-        {typeLabel[nodeType] ?? nodeType}
+      <Handle
+        type="target"
+        position={Position.Left}
+        className="!left-[-5px] !size-2.5 !rounded-full !border-2 !border-white !bg-slate-400"
+      />
+      <div className="flex items-start gap-2.5 px-3.5 py-3">
+        <NodeIcon type={nodeType} className="size-4" chipClassName="size-7 rounded-md" />
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-sm font-semibold leading-tight text-foreground">
+            {d.label || nodeLabel(nodeType)}
+          </p>
+          <p className="mt-0.5 line-clamp-2 text-xs leading-snug text-muted-foreground">
+            {subtitleFor(nodeType, d)}
+          </p>
+        </div>
       </div>
-      <div className="mt-1 text-sm font-medium">{d.label || typeLabel[nodeType]}</div>
-      {"goal" in d && d.goal ? (
-        <div className="mt-1 line-clamp-2 text-xs text-muted-foreground">{d.goal}</div>
-      ) : null}
-      <Handle type="source" position={Position.Right} className="!bg-muted-foreground" />
+      <div className="flex items-center justify-between px-3.5 pb-2.5 text-[11px] font-medium text-muted-foreground">
+        <span className="flex items-center gap-1.5">
+          <span className="size-1.5 rounded-full bg-slate-400" />
+          Input
+        </span>
+        <span className="flex items-center gap-1.5">
+          {isTrigger ? "Trigger" : "Output"}
+          <span className="size-1.5 rounded-full bg-blue-500" />
+        </span>
+      </div>
+      <Handle
+        type="source"
+        position={Position.Right}
+        className="!right-[-5px] !size-2.5 !rounded-full !border-2 !border-white !bg-blue-500"
+      />
     </div>
   );
 }
