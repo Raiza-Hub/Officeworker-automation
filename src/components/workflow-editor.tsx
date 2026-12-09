@@ -25,6 +25,7 @@ import { api } from "@convex/_generated/api";
 import type { Id } from "@convex/_generated/dataModel";
 import { WorkflowNodeCard } from "@/components/workflow-node";
 import { NodeIcon, nodeLabel, nodeVisuals } from "@/components/node-icon";
+import { FileNodeAttachments } from "@/components/file-node-attachments";
 import {
   createWorkflowNode,
   isGoalBearingType,
@@ -279,6 +280,7 @@ function WorkflowEditorInner({ workflowId }: { workflowId: string }) {
           <NodeConfigPanel
             key={selectedNode.id}
             node={selectedNode}
+            workflowId={id}
             onChange={updateSelected}
             onClose={() => setSelectedNodeId(null)}
             onDelete={() => {
@@ -384,11 +386,13 @@ function NodeLibrary({ onAdd }: { onAdd: (type: WorkflowNodeType) => void }) {
 
 function NodeConfigPanel({
   node,
+  workflowId,
   onChange,
   onClose,
   onDelete,
 }: {
   node: RFNode;
+  workflowId?: string;
   onChange: (updater: (data: WorkflowNodeData) => WorkflowNodeData) => void;
   onClose: () => void;
   onDelete: () => void;
@@ -556,6 +560,12 @@ function NodeConfigPanel({
           </div>
         </div>
       </div>
+
+      {nodeType === "file" && workflowId ? (
+        <div className="border-t border-border/70 px-4 py-4">
+          <FileNodeAttachments workflowId={workflowId} nodeId={node.id} />
+        </div>
+      ) : null}
 
       <div className="border-t border-border/70 bg-white p-3">
         <button

@@ -33,4 +33,31 @@ export default defineSchema({
     createdAt: v.number(),
     updatedAt: v.number(),
   }).index("by_owner", ["ownerSubject"]),
+
+  // A file attached to a workflow node. The rows hold metadata only; bytes
+  // live in R2 (presigned direct upload, never proxied through the app).
+  files: defineTable({
+    ownerSubject: v.string(),
+    workflowId: v.id("workflows"),
+    nodeId: v.string(),
+    name: v.string(),
+    latestVersion: v.number(),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_owner", ["ownerSubject"])
+    .index("by_workflow_node", ["workflowId", "nodeId"]),
+
+  // Append-only version rows. Each version is its own R2 object; derived or
+  // replacement copies link back to the version they came from.
+  fileVersions: defineTable({
+    fileId: v.id("files"),
+    version: v.number(),
+    objectKey: v.string(),
+    size: v.number(),
+    mimeType: v.string(),
+    derivedFrom: v.optional(v.id("fileVersions")),
+    status: v.union(v.literal("pending"), v.literal("uploaded")),
+    createdAt: v.number(),
+  }).index("by_file_version", ["fileId", "version"]),
 });
