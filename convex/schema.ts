@@ -23,4 +23,14 @@ export default defineSchema({
     name: v.string(),
     createdAt: v.number(),
   }).index("by_owner", ["ownerSubject"]),
+
+  // Workflow graph definitions. Owned by a user; graph is validated against
+  // the shared Zod contract (src/lib/workflow-graph.ts) before every save.
+  workflows: defineTable({
+    ownerSubject: v.string(),
+    name: v.string(),
+    graph: v.any(),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  }).index("by_owner", ["ownerSubject"]),
 });

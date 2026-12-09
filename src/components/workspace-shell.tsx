@@ -2,7 +2,7 @@
 
 import { useMutation, useQuery } from "convex/react";
 import { useRouter } from "next/navigation";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { api } from "@convex/_generated/api";
 import { authClient } from "@/lib/auth-client";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
@@ -26,10 +26,11 @@ import {
 export function WorkspaceShell() {
   const router = useRouter();
   const syncMe = useMutation(api.me.syncMe);
+  const createWorkflow = useMutation(api.workflows.create);
   const me = useQuery(api.me.getMe);
+  const workflows = useQuery(api.workflows.listMine);
+  const [creating, setCreating] = useState(false);
 
-  // Idempotent fallback: trigger creates the record on sign-up; this covers
-  // any case where the trigger didn't run (e.g. existing auth user).
   useEffect(() => {
     void syncMe().catch(() => undefined);
   }, [syncMe]);
@@ -38,6 +39,16 @@ export function WorkspaceShell() {
     await authClient.signOut();
     router.push("/sign-in");
     router.refresh();
+  };
+
+  const onCreate = async () => {
+    setCreating(true);
+    try {
+      const id = await createWorkflow({ name: "Untitled workflow" });
+      router.push(`/workflows/${id}`);
+    } finally {
+      setCreating(false);
+    }
   };
 
   if (!me) {
@@ -81,19 +92,51 @@ export function WorkspaceShell() {
         </DropdownMenu>
       </header>
 
-      <div className="flex flex-1 items-center justify-center">
-        <Card className="w-full max-w-md border-dashed">
-          <CardHeader className="text-center">
-            <CardTitle className="text-lg">{me.workspace.name}</CardTitle>
-            <CardDescription>
-              Your private workspace. Workflows you build live here — nobody else
-              can see or run them.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="text-center text-sm text-muted-foreground">
-            No workflows yet. The workflow canvas is coming in the next release.
-          </CardContent>
-        </Card>
+      <div className="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-6 py-10">
+        <div className="flex items-end justify-between gap-4">
+          <div>
+            <h1 className="text-2xl font-semibold tracking-tight">{me.workspace.name}</h1>
+            <p className="mt-1 text-sm text-muted-foreground">
+              Your private workspace. Workflows you build live here.
+            </p>
+          </div>
+          <Button onClick={() => void onCreate()} disabled={creating}>
+            {creating ? "Creating…" : "New workflow"}
+          </Button>
+        </div>
+
+        {workflows && workflows.length > 0 ? (
+          <div className="grid gap-3">
+            {workflows.map((workflow) => (
+              <button
+                key={workflow._id}
+                type="button"
+                onClick={() => router.push(`/workflows/${workflow._id}`)}
+                className="rounded-lg border bg-card p-4 text-left transition-colors hover:bg-accent"
+              >
+                <div className="font-medium">{workflow.name}</div>
+                <div className="mt-1 text-xs text-muted-foreground">
+                  {workflow.graph.nodes.length} nodes · Updated{" "}
+                  {new Date(workflow.updatedAt).toLocaleString()}
+                </div>
+              </button>
+            ))}
+          </div>
+        ) : (
+          <Card className="border-dashed">
+            <CardHeader className="text-center">
+              <CardTitle className="text-lg">No workflows yet</CardTitle>
+              <CardDescription>
+                Create a workflow to start building an automation graph.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="text-center">
+              <Button onClick={() => void onCreate()} disabled={creating}>
+                {creating ? "Creating…" : "Create workflow"}
+              </Button>
+            </CardContent>
+          </Card>
+        )}
       </div>
     </main>
   );
