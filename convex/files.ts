@@ -211,6 +211,7 @@ export const listVersions = query({
       mimeType: v.string(),
       status: v.union(v.literal("pending"), v.literal("uploaded")),
       derivedFrom: v.optional(v.id("fileVersions")),
+      sourceVersionIds: v.optional(v.array(v.id("fileVersions"))),
       createdAt: v.number(),
     }),
   ),
@@ -232,8 +233,191 @@ export const listVersions = query({
       mimeType: row.mimeType,
       status: row.status,
       derivedFrom: row.derivedFrom,
+      sourceVersionIds: row.sourceVersionIds,
       createdAt: row.createdAt,
     }));
+  },
+});
+
+// Newest *uploaded* version (pending uploads are not usable yet). Shared by
+// the internal owner-checked helpers below.
+async function latestUploadedVersion(db: ReadDB, fileId: Id<"files">) {
+  const versions = await db
+    .query("fileVersions")
+    .withIndex("by_file_version", (q) => q.eq("fileId", fileId))
+    .order("desc")
+    .collect();
+  return versions.find((row) => row.status === "uploaded") ?? null;
+}
+
+// Internal, subject-arg owner checks: workflow actions run without a user
+// identity, so ownership is verified against the run's ownerSubject instead.
+export const getLatestVersionForOwner = internalQuery({
+  args: { fileId: v.id("files"), subject: v.string() },
+  returns: v.union(
+    v.null(),
+    v.object({
+      versionId: v.id("fileVersions"),
+      version: v.number(),
+      objectKey: v.string(),
+      size: v.number(),
+      mimeType: v.string(),
+      status: v.union(v.literal("pending"), v.literal("uploaded")),
+      name: v.string(),
+    }),
+  ),
+  handler: async (ctx, args) => {
+    const file = await ctx.db.get(args.fileId);
+    if (!file || file.ownerSubject !== args.subject) return null;
+    const latest = await latestUploadedVersion(ctx.db, args.fileId);
+    if (!latest) return null;
+    return {
+      versionId: latest._id,
+      version: latest.version,
+      objectKey: latest.objectKey,
+      size: latest.size,
+      mimeType: latest.mimeType,
+      status: latest.status,
+      name: file.name,
+    };
+  },
+});
+
+// Internal: the uploaded file on a node, for file nodes consumed by
+// downstream Process File steps (one file per node slot).
+export const listUploadedForNode = internalQuery({
+  args: { workflowId: v.id("workflows"), nodeId: v.string(), subject: v.string() },
+  returns: v.union(
+    v.null(),
+    v.object({
+      fileId: v.id("files"),
+      name: v.string(),
+      mimeType: v.string(),
+      versionId: v.id("fileVersions"),
+      size: v.number(),
+    }),
+  ),
+  handler: async (ctx, args) => {
+    const file = await ctx.db
+      .query("files")
+      .withIndex("by_workflow_node", (q) =>
+        q.eq("workflowId", args.workflowId).eq("nodeId", args.nodeId),
+      )
+      .unique();
+    if (!file || file.ownerSubject !== args.subject) return null;
+    const latest = await latestUploadedVersion(ctx.db, file._id);
+    if (!latest) return null;
+    return {
+      fileId: file._id,
+      name: file.name,
+      mimeType: latest.mimeType,
+      versionId: latest._id,
+      size: latest.size,
+    };
+  },
+});
+
+// Internal: drop a pending output version whose upload failed, so lineage
+// history only shows versions that actually exist in R2.
+export const discardPendingVersion = internalMutation({
+  args: { versionId: v.id("fileVersions") },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const version = await ctx.db.get(args.versionId);
+    if (!version || version.status !== "pending") return null;
+    await ctx.db.delete(args.versionId);
+    return null;
+  },
+});
+
+// Internal: create an output file version for a Process File node. The new
+// version links back to its input version(s) (derivedFrom = primary input,
+// sourceVersionIds = every input); the input files are never modified.
+export const createDerivedFileVersion = internalMutation({
+  args: {
+    subject: v.string(),
+    workflowId: v.id("workflows"),
+    nodeId: v.string(),
+    name: v.string(),
+    mimeType: v.string(),
+    size: v.number(),
+    derivedFrom: v.id("fileVersions"),
+    sourceVersionIds: v.array(v.id("fileVersions")),
+  },
+  returns: v.object({
+    fileId: v.id("files"),
+    versionId: v.id("fileVersions"),
+    version: v.number(),
+    objectKey: v.string(),
+  }),
+  handler: async (ctx, args) => {
+    if (args.size <= 0) throw new Error("Invalid file size");
+    if (args.size > MAX_FILE_BYTES) throw new Error("File exceeds the 50 MB limit");
+    const workflow = await ctx.db.get(args.workflowId);
+    if (!workflow || workflow.ownerSubject !== args.subject) {
+      throw new Error("Workflow not found");
+    }
+    const existing = await ctx.db
+      .query("files")
+      .withIndex("by_workflow_node", (q) =>
+        q.eq("workflowId", args.workflowId).eq("nodeId", args.nodeId),
+      )
+      .unique();
+    const now = Date.now();
+    let fileId: Id<"files">;
+    let version: number;
+    if (existing) {
+      fileId = existing._id;
+      version = existing.latestVersion + 1;
+      await ctx.db.patch(existing._id, { latestVersion: version, updatedAt: now });
+    } else {
+      fileId = await ctx.db.insert("files", {
+        ownerSubject: args.subject,
+        workflowId: args.workflowId,
+        nodeId: args.nodeId,
+        name: args.name,
+        latestVersion: 1,
+        createdAt: now,
+        updatedAt: now,
+      });
+      version = 1;
+    }
+    const objectKey = r2ObjectKey({
+      ownerSubject: args.subject,
+      workflowId: args.workflowId,
+      nodeId: args.nodeId,
+      fileId,
+      version,
+      name: args.name,
+    });
+    const versionId = await ctx.db.insert("fileVersions", {
+      fileId,
+      version,
+      objectKey,
+      size: args.size,
+      mimeType: args.mimeType,
+      derivedFrom: args.derivedFrom,
+      sourceVersionIds: args.sourceVersionIds,
+      status: "pending",
+      createdAt: now,
+    });
+    return { fileId, versionId, version, objectKey };
+  },
+});
+
+// Internal: mark a version uploaded after the run action finished its PUT.
+export const markVersionUploaded = internalMutation({
+  args: { versionId: v.id("fileVersions"), subject: v.string() },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const version = await ctx.db.get(args.versionId);
+    if (!version) throw new Error("Version not found");
+    const file = await ctx.db.get(version.fileId);
+    if (!file || file.ownerSubject !== args.subject) {
+      throw new Error("File not found");
+    }
+    await ctx.db.patch(args.versionId, { status: "uploaded" });
+    return null;
   },
 });
 

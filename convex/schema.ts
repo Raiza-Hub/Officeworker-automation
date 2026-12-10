@@ -57,6 +57,8 @@ export default defineSchema({
     size: v.number(),
     mimeType: v.string(),
     derivedFrom: v.optional(v.id("fileVersions")),
+    // Full lineage for multi-input processing (e.g. Process File outputs).
+    sourceVersionIds: v.optional(v.array(v.id("fileVersions"))),
     status: v.union(v.literal("pending"), v.literal("uploaded")),
     createdAt: v.number(),
   }).index("by_file_version", ["fileId", "version"]),

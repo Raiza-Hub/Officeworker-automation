@@ -67,6 +67,7 @@ async function callLlm(prompt: string): Promise<{ result: string; model: string 
 export const executeNode = internalAction({
   args: {
     runId: v.id("runs"),
+    workflowId: v.optional(v.id("workflows")),
     node: nodePlanValidator,
     upstreamOutputs: v.any(),
   },
@@ -99,6 +100,27 @@ export const executeNode = internalAction({
         const prompt = `Goal: ${node.goal ?? node.label}\nInputs:\n${inputValues || "(none)"}`;
         const llm = await callLlm(prompt);
         return { ok: true, output: llm, log: `LLM (${llm.model}) returned structured result.` };
+      }
+      case "file": {
+        if (!args.workflowId) {
+          return { ok: true, output: { files: [] }, log: "No workflow context for file lookup." };
+        }
+        const runMeta = (await ctx.runQuery(internal.runs.getRunMeta, { runId: args.runId })) as {
+          ownerSubject: string;
+        } | null;
+        if (!runMeta) {
+          return { ok: true, output: { files: [] }, log: "Run not found; no files attached." };
+        }
+        const file = (await ctx.runQuery(internal.files.listUploadedForNode, {
+          workflowId: args.workflowId,
+          nodeId: node.nodeId,
+          subject: runMeta.ownerSubject,
+        })) as { fileId: string; name: string; mimeType: string; versionId: string; size: number } | null;
+        return {
+          ok: true,
+          output: { files: file ? [file] : [] },
+          log: file ? `Attached ${file.name}.` : "No uploaded file on this node yet.",
+        };
       }
       case "output": {
         return { ok: true, output: { result: upstream }, log: "Output assembled from upstream results." };
@@ -151,17 +173,26 @@ export const runWorkflow = workflow.define({
         }
 
         const isBrowserTask = node.nodeType === "browser-task";
+        const isProcessFile = node.nodeType === "process-file";
+        const actionRef = isBrowserTask
+          ? internal.browserUseNode.executeBrowserTask
+          : isProcessFile
+            ? internal.processFileNode.executeProcessFile
+            : internal.runEngine.executeNode;
+        const actionArgs = isBrowserTask
+          ? {
+              runId: args.runId,
+              node,
+              upstreamOutputs: outputs,
+              resolvedSecrets,
+              browserProfileId: browserContext?.profileId,
+            }
+          : isProcessFile
+            ? { runId: args.runId, workflowId: args.workflowId, node, upstreamOutputs: outputs }
+            : { runId: args.runId, workflowId: args.workflowId, node, upstreamOutputs: outputs };
         const result = (await step.runAction(
-          isBrowserTask ? internal.browserUseNode.executeBrowserTask : internal.runEngine.executeNode,
-          isBrowserTask
-            ? {
-                runId: args.runId,
-                node,
-                upstreamOutputs: outputs,
-                resolvedSecrets,
-                browserProfileId: browserContext?.profileId,
-              }
-            : { runId: args.runId, node, upstreamOutputs: outputs },
+          actionRef,
+          actionArgs,
           // Browser tasks are single-attempt (each retry is a paid run);
           // other nodes retry transient failures.
           { retry: { maxAttempts: isBrowserTask ? 1 : 3, initialBackoffMs: 50, base: 2 } },

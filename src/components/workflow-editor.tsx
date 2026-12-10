@@ -394,6 +394,45 @@ function WorkflowEditorInner({ workflowId }: { workflowId: string }) {
   );
 }
 
+// Output file chip for Process File steps: click to download via a
+// short-lived owner-checked presigned URL.
+function StepFileChip({ runStepFileId, label }: { runStepFileId: Id<"files">; label: string }) {
+  const getDownloadUrl = useAction(api.filesActions.getDownloadUrl);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const download = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const url = await getDownloadUrl({ fileId: runStepFileId });
+      if (url) window.open(url, "_blank", "noopener");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Download failed");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="mt-2 flex items-center gap-2">
+      <button
+        type="button"
+        onClick={() => void download()}
+        disabled={busy}
+        className="inline-flex items-center gap-1.5 rounded-md border border-border bg-muted/50 px-2 py-1 text-[10px] font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-50"
+        title={`Download ${label}`}
+      >
+        <svg viewBox="0 0 24 24" className="size-3" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+          <polyline points="7 10 12 15 17 10" />
+          <line x1="12" x2="12" y1="15" y2="3" />
+        </svg>
+        {busy ? "Opening…" : label}
+      </button>
+      {error ? <span className="text-[10px] text-destructive">{error}</span> : null}
+    </div>
+  );
+}
+
 function statusBadge(status: string) {
   const styles: Record<string, string> = {
     queued: "bg-slate-100 text-slate-600",
@@ -509,6 +548,12 @@ function RunPanel({
               ) : null}
               {step.output !== undefined ? (
                 <pre className="mt-2 max-h-28 overflow-auto rounded bg-slate-50 p-2 text-[10px] text-slate-700">{JSON.stringify(step.output, null, 2)}</pre>
+              ) : null}
+              {step.output && typeof step.output === "object" && "file" in (step.output as Record<string, unknown>) ? (
+                <StepFileChip
+                  runStepFileId={(step.output as { file: { fileId: Id<"files"> } }).file.fileId}
+                  label={(step.output as { file: { name: string } }).file.name}
+                />
               ) : null}
               {step.artifacts && (step.artifacts.screenshotKey || step.artifacts.lastScreenshotUrl) ? (
                 <StepScreenshot runId={run!._id} nodeId={step.nodeId} label={step.label} legacyUrl={step.artifacts.lastScreenshotUrl} />
