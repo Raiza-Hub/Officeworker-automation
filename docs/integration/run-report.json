@@ -1,0 +1,45 @@
+{
+  "ranAt": "2026-12-10T16:53:29.880Z",
+  "model": "bu-4.0-mini",
+  "profileId": "3b3e1599-4957-4518-abb8-9c92b69ee718",
+  "agentSessionId": "6b0730dd-d115-48ac-af49-ba0c83b0be9c",
+  "nodeA": {
+    "ok": true,
+    "output": {
+      "status": "completed",
+      "result": "Login successful. I landed on https://the-internet.herokuapp.com/secure and verified the flash message: “You logged into a secure area!”",
+      "error": null,
+      "browserRunId": "1d4d1dc9-b716-424d-b1a0-81d0a1c39ecf",
+      "sessionId": "6b0730dd-d115-48ac-af49-ba0c83b0be9c",
+      "profileId": "3b3e1599-4957-4518-abb8-9c92b69ee718"
+    },
+    "artifacts": {
+      "browserRunId": "1d4d1dc9-b716-424d-b1a0-81d0a1c39ecf",
+      "sessionId": "6b0730dd-d115-48ac-af49-ba0c83b0be9c",
+      "profileId": "3b3e1599-4957-4518-abb8-9c92b69ee718",
+      "lastScreenshotUrl": "docs/integration/nodeA-last-screenshot.png",
+      "recordingUrl": null
+    }
+  },
+  "nodeB": {
+    "ok": true,
+    "output": {
+      "status": "completed",
+      "result": "LOGIN_PERSISTED",
+      "error": null,
+      "browserRunId": "1f358b2d-fb27-48e9-892c-21b417c1854e",
+      "sessionId": "6b0730dd-d115-48ac-af49-ba0c83b0be9c",
+      "profileId": "3b3e1599-4957-4518-abb8-9c92b69ee718"
+    },
+    "artifacts": {
+      "browserRunId": "1f358b2d-fb27-48e9-892c-21b417c1854e",
+      "sessionId": "6b0730dd-d115-48ac-af49-ba0c83b0be9c",
+      "profileId": "3b3e1599-4957-4518-abb8-9c92b69ee718",
+      "lastScreenshotUrl": "docs/integration/nodeB-last-screenshot.png",
+      "recordingUrl": null
+    }
+  },
+  "sameAgentSessionReused": true,
+  "recordingUrl": "https://browser-use-production-private.s3.us-east-2.amazonaws.com/recordings/projects/5291dcea-6569-4715-9106-d690d2984dc7/sessions/dafb94d2-ee37-4e6b-a0c2-d3ef0ca4b3e8/recording.mp4?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Checksum-Mode=ENABLED&X-Amz-Credential=ASIA5JMST7Y2N2E7B2N4%2F20261210%2Fus-east-2%2Fs3%2Faws4_request&X-Amz-Date=20261210T165431Z&X-Amz-Expires=3600&X-Amz-Security-Token=IQoJb3JpZ2luX2VjEEkaCXVzLWVhc3QtMiJHMEUCIQCAI1EcfgIJnW3dra2qi2hUhT1WtfWxTbBT3Ak8%2FlMNUgIgewuQ14173QT3OfI6Z8c5GMjkBJpp8%2BkRDe9DFU9%2F8kAqkwQIEhAAGgw5MTM1MjQ5MTU3NjQiDLF56nqmIjMu%2FboA8irwA%2FgKPLidTOGIYGRrrNjwriTyQrP43bPtwmBPY4WwZT15l5aAAek8g%2BLQsAo%2FFRkBd3liPviY%2FghQ6DfkqCpBZroaSwSNO9%2Bi2gc53pMoZ8Hpe3ht3vl1jvHtwAXIbLnMXhkY333BvO%2BCuFalQnMA5vFPYhx8N9VX6CkTL2zomq%2F1xop0ZCs%2BxSaXCQmsm9OhxZl4km%2FJ6d987sqbFlYyp%2BYT6EoAIqYno0baYBTkAH0zXap4oduGJVyJxhK7hC%2BrUhrlRRX4rVLSBbllQtd5y%2FwFqflCd5r%2BCZIqZbv8Ke8IS63R%2B1cJkPJ6i6ed1Ut0G8PJb%2BY%2Ba4bUGu%2BmgkzKJB9s9CrSIHmhlHhs4sGjjNbPGtW3mAxEE9ngUnP42Bh85aBIUZGTWmpVaehF7FRPk2FysmIxOrPoZa08KPjknNa51h%2FN4jBf3nJxaTSQjsIfIVgUIiyaw7ZRuZKWypRixK%2Fsp0NsPLfgtXJopwU2015EVCQfe2lTCfm3%2BZ%2FxEmm%2BIlfO7dizmsA3rXmzsGKgIGWaa1GOOSSLB9rvYdyzj2CXQFFQ5L2X%2F1YD%2BJ6Ya8eAswGdFPazld2jlqDH02YSyRedJOAx2fkz%2FPlVIayG46w2cfeCiF2rzUNR9UBsIeMTDRhV4Sy%2FKxs7eEVUdhJ%2FcBkwmKzr2AY6pgEnIcCW9zh6gVgy%2F0KGUs8oKKLLQ0y3W%2Bd7svmRfUL0RAqd3sjB7J8FgNSIYfrDGZIldaQ3m5P332Od09k7oRumGejYOiMGb4jMBtkpPQtdtDT5gBPjoY5p2ZoU%2F95K7fMjLR%2BrZzgWr7k9o5gwegCL4S3J%2FaeTXiY3GLlESHh4puT2dYPIUQ5aNm6SLzgY05SoSHnK74%2FG1c29mJL2TnNowRuN19BT&X-Amz-SignedHeaders=host&x-id=GetObject&X-Amz-Signature=8a0a5ead308859dedcf3208ed1d386eb5702b5d8ef778931ac3572bcff2e21b7",
+  "loginPersisted": true
+}

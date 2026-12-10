@@ -93,7 +93,13 @@ export const recordStepAttempt = internalMutation({
 });
 
 export const markStepSucceeded = internalMutation({
-  args: { runId: v.id("runs"), nodeId: v.string(), output: v.any(), log: v.string() },
+  args: {
+    runId: v.id("runs"),
+    nodeId: v.string(),
+    output: v.any(),
+    log: v.string(),
+    artifacts: v.optional(v.any()),
+  },
   returns: v.null(),
   handler: async (ctx, args) => {
     const step = await stepFor(ctx, args.runId, args.nodeId);
@@ -103,6 +109,7 @@ export const markStepSucceeded = internalMutation({
       status: "succeeded",
       output: args.output,
       error: undefined,
+      artifacts: args.artifacts,
       finishedAt: Date.now(),
       logs: [...step.logs, args.log],
     });
@@ -111,16 +118,28 @@ export const markStepSucceeded = internalMutation({
 });
 
 export const markStepFailed = internalMutation({
-  args: { runId: v.id("runs"), nodeId: v.string(), error: v.string() },
+  args: {
+    runId: v.id("runs"),
+    nodeId: v.string(),
+    error: v.string(),
+    output: v.optional(v.any()),
+    artifacts: v.optional(v.any()),
+    log: v.optional(v.string()),
+  },
   returns: v.null(),
   handler: async (ctx, args) => {
     const step = await stepFor(ctx, args.runId, args.nodeId);
     if (!step) return null;
+    const logs = [...step.logs];
+    if (args.log) logs.push(args.log);
+    logs.push(`Failed: ${args.error}`);
     await ctx.db.patch(step._id, {
       status: "failed",
       error: args.error,
+      output: args.output ?? step.output,
+      artifacts: args.artifacts ?? step.artifacts,
       finishedAt: Date.now(),
-      logs: [...step.logs, `Failed: ${args.error}`],
+      logs,
     });
     return null;
   },
@@ -164,6 +183,71 @@ export const getExecutionCount = internalQuery({
       .withIndex("by_run_node", (q) => q.eq("runId", args.runId).eq("nodeId", args.nodeId))
       .unique();
     return existing?.count ?? 0;
+  },
+});
+
+export const getBrowserContext = internalQuery({
+  args: { runId: v.id("runs") },
+  returns: v.union(
+    v.null(),
+    v.object({
+      browserProfileId: v.optional(v.string()),
+      browserSessionId: v.optional(v.string()),
+    }),
+  ),
+  handler: async (ctx, args) => {
+    const run = await ctx.db.get(args.runId);
+    if (!run) return null;
+    return {
+      browserProfileId: run.browserProfileId,
+      browserSessionId: run.browserSessionId,
+    };
+  },
+});
+
+// Shape of the per-run browser context (profile + agent session ids).
+export type RunBrowserContext = {
+  browserProfileId?: string;
+  browserSessionId?: string;
+} | null;
+
+export const clearBrowserSession = internalMutation({
+  args: { runId: v.id("runs") },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    await ctx.db.patch(args.runId, { browserSessionId: undefined, updatedAt: Date.now() });
+    return null;
+  },
+});
+
+export const attachRecordingToBrowserSteps = internalMutation({
+  args: { runId: v.id("runs"), recordingUrl: v.string() },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const steps = await ctx.db
+      .query("runSteps")
+      .withIndex("by_run", (q) => q.eq("runId", args.runId))
+      .collect();
+    for (const step of steps) {
+      if (step.nodeType !== "browser-task") continue;
+      await ctx.db.patch(step._id, {
+        artifacts: { ...(step.artifacts ?? {}), recordingUrl: args.recordingUrl },
+      });
+    }
+    return null;
+  },
+});
+
+export const setBrowserContext = internalMutation({
+  args: { runId: v.id("runs"), browserProfileId: v.string(), browserSessionId: v.optional(v.string()) },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    await ctx.db.patch(args.runId, {
+      browserProfileId: args.browserProfileId,
+      browserSessionId: args.browserSessionId,
+      updatedAt: Date.now(),
+    });
+    return null;
   },
 });
 
@@ -247,6 +331,7 @@ export const listSteps = query({
       logs: v.array(v.string()),
       output: v.optional(v.any()),
       error: v.optional(v.string()),
+      artifacts: v.optional(v.any()),
       attempts: v.number(),
       startedAt: v.optional(v.number()),
       finishedAt: v.optional(v.number()),
@@ -272,6 +357,7 @@ export const listSteps = query({
       logs: s.logs,
       output: s.output,
       error: s.error,
+      artifacts: s.artifacts,
       attempts: s.attempts,
       startedAt: s.startedAt,
       finishedAt: s.finishedAt,

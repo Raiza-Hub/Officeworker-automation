@@ -404,6 +404,14 @@ function statusBadge(status: string) {
   return <span className={cn("inline-flex rounded-full px-2 py-0.5 text-[10px] font-medium", styles[status] ?? styles.queued)}>{status}</span>;
 }
 
+type StepArtifacts = {
+  browserRunId?: string;
+  sessionId?: string;
+  profileId?: string;
+  recordingUrl?: string | null;
+  lastScreenshotUrl?: string | null;
+};
+
 function RunPanel({
   run,
   steps,
@@ -413,7 +421,7 @@ function RunPanel({
   onClose,
 }: {
   run: { _id: Id<"runs">; status: string; error?: string; createdAt: number; finishedAt?: number } | null | undefined;
-  steps: Array<{ _id: Id<"runSteps">; nodeId: string; nodeType: string; label: string; status: string; logs: string[]; output?: unknown; error?: string; attempts: number }>;
+  steps: Array<{ _id: Id<"runSteps">; nodeId: string; nodeType: string; label: string; status: string; logs: string[]; output?: unknown; error?: string; artifacts?: StepArtifacts; attempts: number }>;
   runs: Array<{ _id: Id<"runs">; status: string; createdAt: number }>;
   runError: string | null;
   onSelectRun: (id: Id<"runs">) => void;
@@ -473,6 +481,17 @@ function RunPanel({
               ) : null}
               {step.output !== undefined ? (
                 <pre className="mt-2 max-h-28 overflow-auto rounded bg-slate-50 p-2 text-[10px] text-slate-700">{JSON.stringify(step.output, null, 2)}</pre>
+              ) : null}
+              {step.artifacts?.lastScreenshotUrl ? (
+                <div className="mt-2">
+                  <p className="mb-1 text-[10px] font-medium text-muted-foreground">Last screenshot</p>
+                  <img src={step.artifacts.lastScreenshotUrl} alt={`Screenshot for ${step.label}`} className="w-full rounded border border-border/70 bg-slate-50" />
+                </div>
+              ) : null}
+              {step.artifacts?.recordingUrl ? (
+                <a href={step.artifacts.recordingUrl} target="_blank" rel="noreferrer" className="mt-2 inline-block text-[10px] font-medium text-blue-700 underline underline-offset-2">
+                  Open recording
+                </a>
               ) : null}
               {step.error ? <p className="mt-2 text-[10px] text-red-600">{step.error}</p> : null}
             </div>

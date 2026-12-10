@@ -41,12 +41,13 @@ export function planRunOrder(graph: WorkflowGraph): WorkflowNode[] {
 }
 
 export function summarizeNodeForRun(node: WorkflowNode) {
-  const data = node.data as { label?: string; goal?: string; inputs?: Array<{ id: string; label: string; type: string; value: string }> };
+  const data = node.data as { label?: string; goal?: string; allowedOrigins?: string; inputs?: Array<{ id: string; label: string; type: string; value: string }> };
   return {
     nodeId: node.id,
     nodeType: node.type,
     label: data.label ?? node.type,
-    goal: (data as { goal?: string }).goal,
+    goal: data.goal,
+    allowedOrigins: data.allowedOrigins,
     inputs: (data.inputs ?? []).map((i) => ({ id: i.id, label: i.label, type: i.type, value: i.value })),
   };
 }

@@ -11,6 +11,8 @@ import { internalAction, internalMutation, mutation } from "./_generated/server"
 import type { Id } from "./_generated/dataModel";
 import { workflowGraphSchema } from "../src/lib/workflow-graph";
 import { planRunOrder, summarizeNodeForRun } from "../src/lib/run-planner";
+import { isVaultRef } from "../src/lib/vault-ref";
+import type { WorkflowGraph } from "../src/lib/workflow-graph";
 
 const workflow = new WorkflowManager(components.workflow, {
   workpoolOptions: {
@@ -19,23 +21,8 @@ const workflow = new WorkflowManager(components.workflow, {
   },
 });
 
-const nodePlanValidator = v.object({
-  nodeId: v.string(),
-  nodeType: v.string(),
-  label: v.string(),
-  goal: v.optional(v.string()),
-  inputs: v.array(
-    v.object({ id: v.string(), label: v.string(), type: v.string(), value: v.string() }),
-  ),
-});
-
-type NodePlan = {
-  nodeId: string;
-  nodeType: string;
-  label: string;
-  goal?: string;
-  inputs: Array<{ id: string; label: string; type: string; value: string }>;
-};
+import { nodePlanValidator, type NodePlan } from "./nodePlan";
+import type { RunBrowserContext } from "./runs";
 
 async function callLlm(prompt: string): Promise<{ result: string; model: string }> {
   const apiKey = process.env.ZAI_API_KEY;
@@ -131,27 +118,73 @@ export const executeNode = internalAction({
 export const runWorkflow = workflow.define({
   args: {
     runId: v.id("runs"),
+    workflowId: v.id("workflows"),
     plan: v.array(nodePlanValidator),
   },
   returns: v.null(),
   handler: async (step, args): Promise<null> => {
     await step.runMutation(internal.runs.markRunRunning, { runId: args.runId });
     const outputs: Record<string, unknown> = {};
+    let browserContext: { profileId: string } | null = null;
     try {
       for (const node of args.plan as NodePlan[]) {
         await step.runMutation(internal.runs.markStepRunning, { runId: args.runId, nodeId: node.nodeId });
+
+        let resolvedSecrets: Record<string, string> = {};
+        if (node.nodeType === "browser-task") {
+          const refs = node.inputs
+            .filter((i) => i.type === "secret" && isVaultRef(i.value))
+            .map((i) => i.value);
+          if (refs.length > 0) {
+            resolvedSecrets = (await step.runAction(internal.secretsActions.resolveForRun, {
+              workflowId: args.workflowId,
+              refs,
+            })) as Record<string, string>;
+          }
+          if (!browserContext) {
+            browserContext = (await step.runAction(
+              internal.browserUseNode.ensureBrowserProfile,
+              { runId: args.runId },
+              { retry: { maxAttempts: 2, initialBackoffMs: 100, base: 2 } },
+            )) as { profileId: string };
+          }
+        }
+
+        const isBrowserTask = node.nodeType === "browser-task";
         const result = (await step.runAction(
-          internal.runEngine.executeNode,
-          { runId: args.runId, node, upstreamOutputs: outputs },
-          // LLM/real work retries; placeholder/trigger/input are cheap but safe.
-          { retry: { maxAttempts: 3, initialBackoffMs: 50, base: 2 } },
-        )) as { ok: boolean; output: unknown; log: string };
+          isBrowserTask ? internal.browserUseNode.executeBrowserTask : internal.runEngine.executeNode,
+          isBrowserTask
+            ? {
+                runId: args.runId,
+                node,
+                upstreamOutputs: outputs,
+                resolvedSecrets,
+                browserProfileId: browserContext?.profileId,
+              }
+            : { runId: args.runId, node, upstreamOutputs: outputs },
+          // Browser tasks are single-attempt (each retry is a paid run);
+          // other nodes retry transient failures.
+          { retry: { maxAttempts: isBrowserTask ? 1 : 3, initialBackoffMs: 50, base: 2 } },
+        )) as { ok: boolean; output: unknown; log: string; error?: string; artifacts?: Record<string, unknown> };
+        if (!result.ok) {
+          const errMsg = result.error || result.log || "Node failed";
+          await step.runMutation(internal.runs.markStepFailed, {
+            runId: args.runId,
+            nodeId: node.nodeId,
+            error: errMsg,
+            output: result.output,
+            artifacts: result.artifacts,
+            log: result.log,
+          });
+          throw new Error(errMsg);
+        }
         outputs[node.nodeId] = result.output;
         await step.runMutation(internal.runs.markStepSucceeded, {
           runId: args.runId,
           nodeId: node.nodeId,
           output: result.output,
           log: result.log,
+          artifacts: result.artifacts,
         });
       }
       await step.runMutation(internal.runs.markRunSucceeded, { runId: args.runId });
@@ -159,6 +192,11 @@ export const runWorkflow = workflow.define({
       const message = err instanceof Error ? err.message : String(err);
       await step.runMutation(internal.runs.markRunFailed, { runId: args.runId, error: message });
       throw err;
+    } finally {
+      // Stop the run's browser and fetch the session recording for the run view.
+      try {
+        await step.runAction(internal.browserUseNode.finalizeBrowserSession, { runId: args.runId }, { retry: false });
+      } catch { /* best-effort cleanup */ }
     }
     return null;
   },
@@ -250,11 +288,11 @@ export const start = mutation({
         attempts: 0,
       });
     }
-    const plan = order.map((n: any) => summarizeNodeForRun(n)) as NodePlan[];
+    const plan = order.map((n) => summarizeNodeForRun(n)) as NodePlan[];
     const workflowRunId = await workflow.start(
       ctx,
       internal.runEngine.runWorkflow,
-      { runId, plan },
+      { runId, workflowId: args.workflowId, plan },
       { onComplete: internal.runEngine.handleRunComplete, context: { runId } },
     );
     await ctx.db.patch(runId, { workflowRunId: String(workflowRunId), updatedAt: Date.now() });
@@ -274,7 +312,7 @@ export const restartRun = mutation({
     }
     const parsed = workflowGraphSchema.safeParse(run.graph);
     if (!parsed.success) throw new Error("Invalid workflow graph");
-    const plan = planRunOrder(parsed.data as any).map((n: any) => summarizeNodeForRun(n)) as NodePlan[];
+    const plan = planRunOrder(parsed.data as WorkflowGraph).map((n) => summarizeNodeForRun(n)) as NodePlan[];
 
     // Reset failed step markers so the UI shows a fresh attempt, then start a
     // durable workflow for remaining (non-succeeded) nodes only. Completed
@@ -293,7 +331,7 @@ export const restartRun = mutation({
     const workflowRunId = await workflow.start(
       ctx,
       internal.runEngine.runWorkflow,
-      { runId: args.runId, plan: remainingPlan },
+      { runId: args.runId, workflowId: run.workflowId, plan: remainingPlan },
       { onComplete: internal.runEngine.handleRunComplete, context: { runId: args.runId } },
     );
     await ctx.db.patch(args.runId, { workflowRunId: String(workflowRunId), updatedAt: Date.now() });
