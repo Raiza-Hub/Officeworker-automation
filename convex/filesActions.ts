@@ -2,6 +2,7 @@ import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { action } from "./_generated/server";
+import { MAX_FILE_BYTES } from "../src/lib/file-caps";
 import { presignR2, r2ConfigFromEnv } from "./r2";
 
 // Upload/download actions live apart from the files queries/mutations so the
@@ -62,6 +63,58 @@ export const createUpload = action({
       version: record.version,
       uploadUrl,
     };
+  },
+});
+
+// Manual edits from the preview modal become a NEW lineage version: the
+// action derives it from the file's current latest and returns a presigned
+// PUT so the browser uploads bytes directly to R2 (action args cap at ~1 MiB,
+// well under the 50 MB file limit). The client then calls files.completeUpload
+// (owner-checked) to mark it uploaded, making it the latest version that
+// downstream steps and reruns resolve to.
+export const beginEditedSave = action({
+  args: {
+    fileId: v.id("files"),
+    mimeType: v.string(),
+    size: v.number(),
+  },
+  returns: v.object({
+    fileId: v.id("files"),
+    versionId: v.id("fileVersions"),
+    version: v.number(),
+    uploadUrl: v.string(),
+  }),
+  handler: async (ctx, args): Promise<{
+    fileId: Id<"files">;
+    versionId: Id<"fileVersions">;
+    version: number;
+    uploadUrl: string;
+  }> => {
+    const identity = await requireIdentity(ctx);
+    if (args.size <= 0) throw new Error("Invalid file bytes");
+    if (args.size > MAX_FILE_BYTES) {
+      throw new Error(`Edited file exceeds the ${Math.round(MAX_FILE_BYTES / (1024 * 1024))} MB limit`);
+    }
+    const meta = (await ctx.runQuery(internal.files.getFileMeta, {
+      fileId: args.fileId,
+      subject: identity.subject,
+    })) as { workflowId: Id<"workflows">; nodeId: string; name: string } | null;
+    if (!meta) throw new Error("File not found");
+    const config = r2ConfigFromEnv(process.env);
+    const record = await ctx.runMutation(internal.files.createFileVersion, {
+      subject: identity.subject,
+      workflowId: meta.workflowId,
+      nodeId: meta.nodeId,
+      name: meta.name,
+      mimeType: args.mimeType,
+      size: args.size,
+    });
+    const uploadUrl = await presignR2(config, {
+      objectKey: record.objectKey,
+      method: "PUT",
+      mimeType: args.mimeType,
+    });
+    return { fileId: record.fileId, versionId: record.versionId, version: record.version, uploadUrl };
   },
 });
 

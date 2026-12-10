@@ -2,7 +2,7 @@
 
 import { useAction, useMutation, useQuery } from "convex/react";
 import { useRef, useState } from "react";
-import { Download, Upload } from "lucide-react";
+import { Download, Eye, Upload } from "lucide-react";
 import { api } from "@convex/_generated/api";
 import type { Id } from "@convex/_generated/dataModel";
 import { formatBytes, MAX_FILE_BYTES } from "@/lib/file-caps";
@@ -13,9 +13,11 @@ import { cn } from "@/lib/utils";
 export function FileNodeAttachments({
   workflowId,
   nodeId,
+  onPreview,
 }: {
   workflowId: string;
   nodeId: string;
+  onPreview?: (file: { fileId: Id<"files">; name: string; mimeType: string }) => void;
 }) {
   const fileRecord = useQuery(api.files.listForNode, {
     workflowId: workflowId as Id<"workflows">,
@@ -108,14 +110,32 @@ export function FileNodeAttachments({
               </p>
             </div>
             {fileRecord.latest.status === "uploaded" ? (
-              <button
-                type="button"
-                onClick={() => void download()}
-                className="flex size-7 items-center justify-center rounded-md border border-border text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                aria-label="Download latest version"
-              >
-                <Download className="size-3.5" />
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onPreview?.({
+                      fileId: fileRecord.fileId,
+                      name: fileRecord.name,
+                      mimeType: fileRecord.latest.mimeType,
+                    })
+                  }
+                  className="flex size-7 items-center justify-center rounded-md border border-border text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                  aria-label="Preview latest version"
+                  title="Preview"
+                >
+                  <Eye className="size-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void download()}
+                  className="flex size-7 items-center justify-center rounded-md border border-border text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                  aria-label="Download latest version"
+                  title="Download"
+                >
+                  <Download className="size-3.5" />
+                </button>
+              </div>
             ) : null}
           </div>
         </div>

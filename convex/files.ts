@@ -317,6 +317,24 @@ export const listUploadedForNode = internalQuery({
   },
 });
 
+// Internal: node-slot metadata for owner-checked run/modal actions.
+export const getFileMeta = internalQuery({
+  args: { fileId: v.id("files"), subject: v.string() },
+  returns: v.union(
+    v.null(),
+    v.object({
+      workflowId: v.id("workflows"),
+      nodeId: v.string(),
+      name: v.string(),
+    }),
+  ),
+  handler: async (ctx, args) => {
+    const file = await ctx.db.get(args.fileId);
+    if (!file || file.ownerSubject !== args.subject) return null;
+    return { workflowId: file.workflowId, nodeId: file.nodeId, name: file.name };
+  },
+});
+
 // Internal: drop a pending output version whose upload failed, so lineage
 // history only shows versions that actually exist in R2.
 export const discardPendingVersion = internalMutation({
