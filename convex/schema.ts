@@ -88,4 +88,20 @@ export default defineSchema({
     objectKey: v.string(),
     createdAt: v.number(),
   }).index("by_workflow", ["workflowId"]),
+
+  // Server-side credential vault: AES-256-GCM ciphertext per user/workflow/
+  // node/input slot. The workflow graph stores only "vault:<id>" references;
+  // plaintext exists solely inside the execution path (internal resolve).
+  secrets: defineTable({
+    ownerSubject: v.string(),
+    workflowId: v.id("workflows"),
+    nodeId: v.string(),
+    inputId: v.string(),
+    ciphertext: v.string(),
+    keyVersion: v.number(),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_workflow", ["workflowId"])
+    .index("by_owner", ["ownerSubject"]),
 });

@@ -2,10 +2,12 @@ import { describe, expect, it } from "vitest";
 import {
   applyGraphPatch,
   buildGenerationMessages,
+  buildPatchMessages,
   describeGraph,
   extractPartialGraph,
   parseModelGraph,
   parseModelPatch,
+  redactGraphForPrompt,
 } from "./workflow-ai";
 import type { WorkflowGraph } from "./workflow-graph";
 
@@ -177,5 +179,55 @@ describe("prompt builders", () => {
     expect(messages[0].content).toContain("report.pdf");
     expect(messages[0].content).toContain("key: k1");
     expect(messages[0].content).toContain("attachment key");
+  });
+});
+
+describe("redactGraphForPrompt", () => {
+  const secretGraph: WorkflowGraph = {
+    nodes: [
+      {
+        id: "browser-1",
+        type: "browser-task",
+        position: { x: 0, y: 0 },
+        data: {
+          label: "Login",
+          goal: "Log in to the portal.",
+          allowedOrigins: "",
+          inputs: [
+            { id: "pw", label: "Password", type: "secret", value: "vault:k57abc123" },
+            { id: "url", label: "URL", type: "text", value: "https://example.com" },
+          ],
+        },
+      },
+    ],
+    edges: [],
+  };
+
+  it("replaces vault references on secret inputs with a placeholder", () => {
+    const redacted = redactGraphForPrompt(secretGraph);
+    const input = redacted.nodes[0].data.inputs[0];
+    expect(input.value).toBe("[saved secret]");
+    expect(input.value).not.toContain("vault:");
+    // non-secret values untouched
+    expect(redacted.nodes[0].data.inputs[1].value).toBe("https://example.com");
+  });
+
+  it("never leaks secret values into patch prompts", () => {
+    const leakingGraph: WorkflowGraph = {
+      ...secretGraph,
+      nodes: [
+        {
+          ...secretGraph.nodes[0],
+          data: {
+            ...(secretGraph.nodes[0].data as any),
+            inputs: [{ id: "pw", label: "Password", type: "secret", value: "hunter2" }],
+          },
+        },
+      ],
+    };
+    const messages = buildPatchMessages("change the goal", leakingGraph);
+    const all = messages.map((m) => m.content).join("\n");
+    expect(all).not.toContain("hunter2");
+    expect(all).toContain("[saved secret]");
   });
 });

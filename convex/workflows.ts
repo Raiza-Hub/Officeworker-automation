@@ -1,9 +1,15 @@
 import { v } from "convex/values";
 import { internalQuery, mutation, query } from "./_generated/server";
+import type { GenericDatabaseReader } from "convex/server";
+import type { DataModel, Id as DataModelId } from "./_generated/dataModel";
 import {
   createEmptyWorkflowGraph,
   workflowGraphSchema,
+  type CustomInput,
+  type WorkflowGraph,
+  type WorkflowNode,
 } from "../src/lib/workflow-graph";
+import { parseVaultRef } from "../src/lib/vault-ref";
 
 async function requireIdentity(ctx: { auth: { getUserIdentity: () => Promise<{ subject: string } | null> } }) {
   const identity = await ctx.auth.getUserIdentity();
@@ -11,6 +17,34 @@ async function requireIdentity(ctx: { auth: { getUserIdentity: () => Promise<{ s
     throw new Error("Unauthenticated");
   }
   return identity;
+}
+
+// Persistence-boundary rule: secret-typed inputs may only hold empty values
+// or "vault:<id>" references to vault rows owned by the same user. Plaintext
+// secrets never enter the workflow document.
+async function assertSecretInputsAreVaulted(
+  db: GenericDatabaseReader<DataModel>,
+  graph: WorkflowGraph,
+  ownerSubject: string,
+) {
+  for (const node of graph.nodes as WorkflowNode[]) {
+    const inputs = (node.data as { inputs?: CustomInput[] }).inputs ?? [];
+    for (const input of inputs) {
+      if (input.type !== "secret" || input.value === "") continue;
+      const secretId = parseVaultRef(input.value);
+      if (!secretId) {
+        throw new Error(
+          `Invalid workflow graph (nodes): "${node.data.label || node.type}" input "${input.label || input.id}" secret must be saved to the vault, not stored as text`,
+        );
+      }
+      const row = await db.get(secretId as DataModelId<"secrets">);
+      if (!row || (row as { ownerSubject?: string }).ownerSubject !== ownerSubject) {
+        throw new Error(
+          `Invalid workflow graph (nodes): "${node.data.label || node.type}" input "${input.label || input.id}" references a missing secret`,
+        );
+      }
+    }
+  }
 }
 
 function parseGraph(graph: unknown) {
@@ -118,6 +152,7 @@ export const saveGraph = mutation({
       throw new Error("Workflow not found");
     }
     const graph = parseGraph(args.graph);
+    await assertSecretInputsAreVaulted(ctx.db, graph, identity.subject);
     await ctx.db.patch(args.id, { graph, updatedAt: Date.now() });
     return null;
   },

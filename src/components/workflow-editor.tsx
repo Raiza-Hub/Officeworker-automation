@@ -1,6 +1,6 @@
 "use client";
 
-import { useMutation, useQuery } from "convex/react";
+import { useAction, useMutation, useQuery } from "convex/react";
 import Link from "next/link";
 import { useCallback, useMemo, useRef, useState } from "react";
 import {
@@ -39,6 +39,7 @@ import {
 } from "@/lib/workflow-graph";
 import type { WorkflowGraph } from "@/lib/workflow-graph";
 import { cn } from "@/lib/utils";
+import { isVaultRef } from "@/lib/vault-ref";
 
 type RFNode = Node<WorkflowNodeData, WorkflowNodeType>;
 
@@ -345,6 +346,150 @@ function WorkflowEditorInner({ workflowId }: { workflowId: string }) {
   );
 }
 
+// Secret inputs never hold plaintext in the graph: entering a value encrypts
+// it into the vault and stores only a "vault:<id>" reference. Saved secrets
+// render masked with Replace/Delete; plaintext typed here stays in local state
+// until it is encrypted on blur.
+function SecretInputField({
+  workflowId,
+  nodeId,
+  input,
+  onVaulted,
+  onCleared,
+}: {
+  workflowId?: string;
+  nodeId: string;
+  input: CustomInput;
+  onVaulted: (ref: string) => void;
+  onCleared: () => void;
+}) {
+  const setSecret = useAction(api.secretsActions.setSecret);
+  const deleteSecret = useMutation(api.secrets.deleteSecret);
+  const [draft, setDraft] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const vaulted = isVaultRef(input.value);
+
+  const saveDraft = async () => {
+    const plaintext = draft ?? "";
+    setDraft(null);
+    if (!workflowId || !plaintext.trim()) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const { ref } = await setSecret({
+        workflowId: workflowId as never,
+        nodeId,
+        inputId: input.id,
+        plaintext,
+      });
+      onVaulted(ref);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not save secret");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const removeSecret = async () => {
+    if (!workflowId) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await deleteSecret({ workflowId: workflowId as never, nodeId, inputId: input.id });
+      onCleared();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not delete secret");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (vaulted && draft === null) {
+    return (
+      <div className="mt-1.5 flex flex-col gap-1.5">
+        <div className="flex items-center gap-2">
+          <input
+            className="w-full rounded-md border border-border bg-muted/40 px-2 py-1.5 text-sm text-muted-foreground"
+            type="password"
+            value="saved-secret-placeholder"
+            disabled
+            aria-label="Saved secret (masked)"
+          />
+          <button
+            type="button"
+            onClick={() => setDraft("")}
+            disabled={busy}
+            className="shrink-0 rounded-md border border-border px-2 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-50"
+          >
+            Replace
+          </button>
+          <button
+            type="button"
+            onClick={() => void removeSecret()}
+            disabled={busy}
+            className="shrink-0 rounded-md border border-border px-2 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:border-destructive/30 hover:bg-destructive/5 hover:text-destructive disabled:opacity-50"
+          >
+            Delete
+          </button>
+        </div>
+        {error ? <p className="text-xs text-destructive">{error}</p> : null}
+      </div>
+    );
+  }
+
+  if (draft !== null) {
+    return (
+      <div className="mt-1.5 flex flex-col gap-1.5">
+        <div className="flex items-center gap-2">
+          <input
+            className="w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm outline-none transition-shadow placeholder:text-muted-foreground focus:ring-2 focus:ring-blue-400/35"
+            type="password"
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                void saveDraft();
+              }
+            }}
+            onBlur={() => void saveDraft()}
+            placeholder="Enter secret value"
+            autoFocus
+            aria-label="Enter secret value"
+          />
+          <button
+            type="button"
+            // preventDefault stops the input's onBlur from firing, so
+            // dismissing an edit never encrypts an unwanted value.
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => setDraft(null)}
+            className="shrink-0 text-xs text-muted-foreground transition-colors hover:text-foreground"
+          >
+            Cancel
+          </button>
+        </div>
+        {error ? <p className="text-xs text-destructive">{error}</p> : null}
+      </div>
+    );
+  }
+
+  return (
+    <div className="mt-1.5 flex flex-col gap-1.5">
+      <button
+        type="button"
+        onClick={() => setDraft("")}
+        className="w-full rounded-md border border-dashed border-border bg-background px-2 py-1.5 text-left text-sm text-muted-foreground transition-colors hover:bg-muted disabled:opacity-50"
+        disabled={busy}
+      >
+        Enter secret value…
+      </button>
+      {error ? <p className="text-xs text-destructive">{error}</p> : null}
+    </div>
+  );
+}
+
 function NodeLibrary({ onAdd }: { onAdd: (type: WorkflowNodeType) => void }) {
   const [query, setQuery] = useState("");
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
@@ -595,13 +740,23 @@ function NodeConfigPanel({
                     <X className="size-3.5" />
                   </button>
                 </div>
-                <input
-                  className="mt-1.5 w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm outline-none transition-shadow placeholder:text-muted-foreground focus:ring-2 focus:ring-blue-400/35"
-                  type={input.type === "number" ? "number" : input.type === "secret" ? "password" : "text"}
-                  value={input.value}
-                  onChange={(e) => updateInput(input.id, { value: e.target.value })}
-                  placeholder={input.type === "file" ? "File reference" : input.type === "secret" ? "••••••••" : "Value"}
-                />
+                {input.type === "secret" ? (
+                  <SecretInputField
+                    workflowId={workflowId}
+                    nodeId={node.id}
+                    input={input}
+                    onVaulted={(ref) => updateInput(input.id, { value: ref })}
+                    onCleared={() => updateInput(input.id, { value: "" })}
+                  />
+                ) : (
+                  <input
+                    className="mt-1.5 w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm outline-none transition-shadow placeholder:text-muted-foreground focus:ring-2 focus:ring-blue-400/35"
+                    type={input.type === "number" ? "number" : "text"}
+                    value={input.value}
+                    onChange={(e) => updateInput(input.id, { value: e.target.value })}
+                    placeholder={input.type === "file" ? "File reference" : "Value"}
+                  />
+                )}
               </div>
             ))}
             {inputs.length === 0 ? (

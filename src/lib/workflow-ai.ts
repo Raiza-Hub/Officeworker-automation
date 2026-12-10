@@ -284,6 +284,24 @@ function formatAttachments(attachments: AttachmentRef[]): string {
     .join("\n");
 }
 
+// Secrets must never reach the model: every secret-typed input value is
+// replaced with a placeholder (vault references are opaque but pointless to
+// the LLM; defensively redacts any literal that slipped through too).
+export function redactGraphForPrompt(graph: WorkflowGraph): WorkflowGraph {
+  return {
+    ...graph,
+    nodes: graph.nodes.map((node) => {
+      const inputs = (node.data as { inputs?: Array<{ id: string; label: string; type: string; value: string }> }).inputs;
+      if (!inputs?.length) return node;
+      const data: Record<string, unknown> = { ...(node.data as Record<string, unknown>) };
+      data.inputs = inputs.map((input) =>
+        input.type === "secret" && input.value !== "" ? { ...input, value: "[saved secret]" } : input,
+      );
+      return { ...node, data } as WorkflowNode;
+    }),
+  };
+}
+
 export function buildGenerationMessages(prompt: string, attachments: AttachmentRef[] = []): ChatMessage[] {
   return [
     {
@@ -303,18 +321,19 @@ export function buildPatchMessages(
   currentGraph: WorkflowGraph,
   attachments: AttachmentRef[] = [],
 ): ChatMessage[] {
+  const safeGraph = redactGraphForPrompt(currentGraph);
   return [
     {
       role: "system",
       content:
-        `You edit an existing workflow graph. Return ONLY a JSON patch object (no markdown, no commentary). Use the patch schema.\n\nRules:\n- Only include nodes/edges you are adding or changing in upsertNodes/upsertEdges.\n- Do NOT include untouched nodes; they are preserved automatically.\n- Set removeNodeIds/removeEdgeIds only for items that must be deleted.\n- The merged graph MUST remain valid per the contract.\n- Preserve existing node ids when editing an existing node; keep user-authored values unless the instruction changes them.\n- Missing concrete values remain empty input slots (value:""); do not invent secrets/URLs.\n- For attachments, assign by adding a file-type input with value = attachment key; only use keys from the provided list.\n- "explanation" must describe what you changed.\n\n` +
+        `You edit an existing workflow graph. Return ONLY a JSON patch object (no markdown, no commentary). Use the patch schema.\n\nRules:\n- Only include nodes/edges you are adding or changing in upsertNodes/upsertEdges.\n- Do NOT include untouched nodes; they are preserved automatically.\n- Set removeNodeIds/removeEdgeIds only for items that must be deleted.\n- The merged graph MUST remain valid per the contract.\n- Preserve existing node ids when editing an existing node; keep user-authored values unless the instruction changes them.\n- Missing concrete values remain empty input slots (value:""); do not invent secrets/URLs.\n- For attachments, assign by adding a file-type input with value = attachment key; only use keys from the provided list.\n- Never invent, echo, or modify secret input values ("[saved secret]" placeholders are opaque); keep secret inputs empty or untouched.\n- "explanation" must describe what you changed.\n\n` +
         GRAPH_CONTRACT +
         `\n\nAvailable attachments:\n${formatAttachments(attachments)}`,
     },
     {
       role: "user",
       content:
-        `Current graph JSON:\n${JSON.stringify(currentGraph)}\n\nInstruction:\n${instruction}`,
+        `Current graph JSON:\n${JSON.stringify(safeGraph)}\n\nInstruction:\n${instruction}`,
     },
   ];
 }
