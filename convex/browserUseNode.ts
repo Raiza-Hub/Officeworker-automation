@@ -8,14 +8,48 @@ import { runBrowserTask, finalizeBrowserRecording, type BrowserUseClientLike } f
 import { captureCdpScreenshot } from "../src/lib/cdp-screenshot";
 import { nodePlanValidator, type NodePlan } from "./nodePlan";
 import type { RunBrowserContext } from "./runs";
+import { presignR2, r2ConfigFromEnv, r2ObjectKey } from "./r2";
 
 const artifactValidator = v.object({
   browserRunId: v.optional(v.string()),
   sessionId: v.optional(v.string()),
   profileId: v.optional(v.string()),
   recordingUrl: v.optional(v.union(v.string(), v.null())),
-  lastScreenshotUrl: v.optional(v.union(v.string(), v.null())),
+  screenshotKey: v.optional(v.string()),
 });
+
+// Upload a captured screenshot (data: URL) to R2 under an owner-scoped key.
+// Best-effort: storage failures degrade to "no screenshot" instead of failing
+// the browser task. Returns the object key or null.
+async function uploadScreenshotToR2(args: {
+  ownerSubject: string;
+  workflowId: string;
+  nodeId: string;
+  runId: string;
+  dataUrl: string;
+}): Promise<string | null> {
+  const match = /^data:(image\/[\w.+-]+);base64,(.+)$/.exec(args.dataUrl);
+  if (!match) return null;
+  const [, mimeType, base64] = match;
+  const objectKey = r2ObjectKey({
+    ownerSubject: args.ownerSubject,
+    workflowId: args.workflowId,
+    nodeId: args.nodeId,
+    fileId: `${args.runId}-${Date.now()}`,
+    version: 1,
+    name: "screenshot.jpg",
+  });
+  try {
+    const config = r2ConfigFromEnv(process.env);
+    const uploadUrl = await presignR2(config, { objectKey, method: "PUT", mimeType });
+    const body = Buffer.from(base64, "base64");
+    const res = await fetch(uploadUrl, { method: "PUT", body, headers: { "Content-Type": mimeType } });
+    if (!res.ok) return null;
+    return objectKey;
+  } catch {
+    return null;
+  }
+}
 
 function clientFromEnv(): BrowserUseClientLike {
   const apiKey = process.env.BROWSER_USE_API_KEY;
@@ -57,6 +91,20 @@ export const ensureBrowserProfile = internalAction({
 // persists across nodes), injects secrets via bindings, captures per-task
 // screenshots. Single attempt — agent/infra failures surface to the run
 // instead of re-paying for a browser task automatically.
+type ExecuteBrowserTaskResult = {
+  ok: boolean;
+  output: unknown;
+  log: string;
+  error?: string;
+  artifacts?: {
+    browserRunId?: string;
+    sessionId?: string;
+    profileId?: string;
+    recordingUrl?: string | null;
+    screenshotKey?: string;
+  };
+};
+
 export const executeBrowserTask = internalAction({
   args: {
     runId: v.id("runs"),
@@ -72,7 +120,7 @@ export const executeBrowserTask = internalAction({
     error: v.optional(v.string()),
     artifacts: v.optional(artifactValidator),
   }),
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<ExecuteBrowserTaskResult> => {
     await ctx.runMutation(internal.runs.recordStepAttempt, {
       runId: args.runId,
       nodeId: args.node.nodeId,
@@ -93,6 +141,11 @@ export const executeBrowserTask = internalAction({
     const browserContext = (await ctx.runQuery(internal.runs.getBrowserContext, {
       runId: args.runId,
     })) as RunBrowserContext;
+    const runMeta = (await ctx.runQuery(internal.runs.getRunMeta, { runId: args.runId })) as {
+      ownerSubject: string;
+      workflowId: string;
+    } | null;
+    if (!runMeta) throw new Error("Run not found");
     const node = args.node as NodePlan;
     const outcome = await runBrowserTask({
       client: clientFromEnv(),
@@ -120,8 +173,23 @@ export const executeBrowserTask = internalAction({
         browserSessionId: outcome.agentSessionId,
       });
     }
+    // Screenshots live in R2 (owner-scoped keys), never as data URLs in the
+    // documents. Only the object key is persisted; serving is owner-checked.
+    const { lastScreenshotUrl, ...artifacts } = outcome.artifacts;
+    const screenshotKey = lastScreenshotUrl
+      ? await uploadScreenshotToR2({
+          ownerSubject: runMeta.ownerSubject,
+          workflowId: String(runMeta.workflowId),
+          nodeId: node.nodeId,
+          runId: String(args.runId),
+          dataUrl: lastScreenshotUrl,
+        })
+      : null;
     const { agentSessionId: _persisted, ...rest } = outcome;
-    return rest;
+    return {
+      ...rest,
+      artifacts: screenshotKey ? { ...artifacts, screenshotKey } : artifacts,
+    };
   },
 });
 
@@ -132,7 +200,7 @@ export const executeBrowserTask = internalAction({
 export const finalizeBrowserSession = internalAction({
   args: { runId: v.id("runs") },
   returns: v.null(),
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<null> => {
     const browserContext = (await ctx.runQuery(internal.runs.getBrowserContext, {
       runId: args.runId,
     })) as RunBrowserContext;

@@ -7,9 +7,14 @@ import { createDefaultNodeData } from "../src/lib/workflow-graph";
 
 const modules = import.meta.glob("./**/*.*s");
 const identityA = { subject: "user_a", name: "Alice", email: "a@example.com" };
+const identityB = { subject: "user_b", name: "Bob", email: "b@example.com" };
 
 process.env.SECRET_VAULT_KEY = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=";
 process.env.BROWSER_USE_API_KEY = "test-browser-use-key";
+process.env.R2_ACCOUNT_ID = "test-account";
+process.env.R2_BUCKET = "test-bucket";
+process.env.R2_ACCESS_KEY_ID = "test-access-key";
+process.env.R2_SECRET_ACCESS_KEY = "test-secret-key";
 
 // Captures every Browser Use call so tests can assert adapter mapping,
 // secret bindings, and session reuse without a real account.
@@ -124,6 +129,8 @@ async function makeGraphWithTwoBrowserTasks(t: ReturnType<typeof convexTest>) {
 }
 
 describe("browser task execution", () => {
+  let fetchSpy: ReturnType<typeof vi.spyOn>;
+
   beforeEach(() => {
     vi.useFakeTimers();
     buCalls.createBodies = [];
@@ -132,8 +139,11 @@ describe("browser task execution", () => {
     buState.runCounter = 0;
     buState.failRunIds = [];
     buFns.captureCalls = [];
+    // Browser actions PUT screenshots to R2 via presigned URLs.
+    fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 200 }));
   });
   afterEach(() => {
+    fetchSpy.mockRestore();
     vi.useRealTimers();
   });
 
@@ -180,9 +190,11 @@ describe("browser task execution", () => {
       expect(step.artifacts).toMatchObject({
         profileId: "profile-1",
         sessionId: "sess-1",
-        lastScreenshotUrl: "data:image/jpeg;base64,shot",
         recordingUrl: "https://rec.example.test/video.mp4",
       });
+      // Screenshots are stored as owner-scoped R2 keys, never data URLs.
+      expect(step.artifacts?.screenshotKey).toMatch(/^u\//);
+      expect(JSON.stringify(step.artifacts)).not.toContain("data:image");
     }
     // Run finalize stopped the shared browser exactly once.
     expect(buCalls.stopped).toEqual(["browser-1"]);
@@ -207,12 +219,34 @@ describe("browser task execution", () => {
     const failedStep = steps.find((s) => s.nodeId === "bA");
     expect(failedStep?.status).toBe("failed");
     expect(failedStep?.error).toContain("captcha loop");
-    // Failure still surfaces the artifacts (last screenshot, session).
+    // Failure still surfaces the artifacts (screenshot in R2, session).
     expect(failedStep?.artifacts).toMatchObject({
-      lastScreenshotUrl: "data:image/jpeg;base64,shot",
+      screenshotKey: expect.stringMatching(/^u\//),
       sessionId: "sess-1",
     });
     // Recording still attached by finalize for inspection.
     expect(failedStep?.artifacts?.recordingUrl).toBe("https://rec.example.test/video.mp4");
+  });
+
+  it("serves screenshots only to the run owner", async () => {
+    const t = convexTest(schema, modules);
+    workflowComponent.register(t);
+    const asA = t.withIdentity(identityA);
+    const asB = t.withIdentity(identityB);
+
+    const workflowId = await makeGraphWithTwoBrowserTasks(t);
+    const runId = await asA.mutation(api.runEngine.start, { workflowId });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+
+    const ownerUrl = await asA.action(api.runScreenshots.getScreenshotUrl, { runId, nodeId: "bA" });
+    expect(ownerUrl).toBeTypeOf("string");
+    expect(ownerUrl).toContain("test-bucket");
+    expect(ownerUrl).toContain("X-Amz-Signature");
+
+    const otherUrl = await asB.action(api.runScreenshots.getScreenshotUrl, { runId, nodeId: "bA" });
+    expect(otherUrl).toBeNull();
+
+    const missing = await asA.action(api.runScreenshots.getScreenshotUrl, { runId, nodeId: "out1" });
+    expect(missing).toBeNull();
   });
 });

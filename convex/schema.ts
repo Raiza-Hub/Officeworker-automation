@@ -154,6 +154,9 @@ export default defineSchema({
         sessionId: v.optional(v.string()),
         profileId: v.optional(v.string()),
         recordingUrl: v.optional(v.union(v.string(), v.null())),
+        // R2 object key for the last screenshot (owner-scoped serving).
+        screenshotKey: v.optional(v.string()),
+        // Legacy pre-R2 data URLs from runs before this change.
         lastScreenshotUrl: v.optional(v.union(v.string(), v.null())),
       }),
     ),

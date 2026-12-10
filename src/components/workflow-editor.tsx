@@ -2,7 +2,7 @@
 
 import { useAction, useMutation, useQuery } from "convex/react";
 import Link from "next/link";
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Background,
   BackgroundVariant,
@@ -409,8 +409,36 @@ type StepArtifacts = {
   sessionId?: string;
   profileId?: string;
   recordingUrl?: string | null;
+  screenshotKey?: string;
   lastScreenshotUrl?: string | null;
 };
+
+// Screenshots live in R2 (owner-only presigned GETs); legacy runs may still
+// carry inline data URLs.
+function StepScreenshot({ runId, nodeId, label, legacyUrl }: {
+  runId: Id<"runs">;
+  nodeId: string;
+  label: string;
+  legacyUrl?: string | null;
+}) {
+  const getScreenshotUrl = useAction(api.runScreenshots.getScreenshotUrl);
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    let alive = true;
+    void getScreenshotUrl({ runId, nodeId })
+      .then((u) => { if (alive) setUrl(u ?? null); })
+      .catch(() => { if (alive) setUrl(null); });
+    return () => { alive = false; };
+  }, [runId, nodeId, getScreenshotUrl]);
+  const src = url ?? (legacyUrl && legacyUrl.startsWith("data:") ? legacyUrl : null);
+  if (!src) return null;
+  return (
+    <div className="mt-2">
+      <p className="mb-1 text-[10px] font-medium text-muted-foreground">Last screenshot</p>
+      <img src={src} alt={`Screenshot for ${label}`} className="w-full rounded border border-border/70 bg-slate-50" />
+    </div>
+  );
+}
 
 function RunPanel({
   run,
@@ -482,11 +510,8 @@ function RunPanel({
               {step.output !== undefined ? (
                 <pre className="mt-2 max-h-28 overflow-auto rounded bg-slate-50 p-2 text-[10px] text-slate-700">{JSON.stringify(step.output, null, 2)}</pre>
               ) : null}
-              {step.artifacts?.lastScreenshotUrl ? (
-                <div className="mt-2">
-                  <p className="mb-1 text-[10px] font-medium text-muted-foreground">Last screenshot</p>
-                  <img src={step.artifacts.lastScreenshotUrl} alt={`Screenshot for ${step.label}`} className="w-full rounded border border-border/70 bg-slate-50" />
-                </div>
+              {step.artifacts && (step.artifacts.screenshotKey || step.artifacts.lastScreenshotUrl) ? (
+                <StepScreenshot runId={run!._id} nodeId={step.nodeId} label={step.label} legacyUrl={step.artifacts.lastScreenshotUrl} />
               ) : null}
               {step.artifacts?.recordingUrl ? (
                 <a href={step.artifacts.recordingUrl} target="_blank" rel="noreferrer" className="mt-2 inline-block text-[10px] font-medium text-blue-700 underline underline-offset-2">

@@ -211,6 +211,20 @@ export type RunBrowserContext = {
   browserSessionId?: string;
 } | null;
 
+// Internal: run ownership metadata for actions (e.g. R2 screenshot keys).
+export const getRunMeta = internalQuery({
+  args: { runId: v.id("runs") },
+  returns: v.union(
+    v.null(),
+    v.object({ ownerSubject: v.string(), workflowId: v.id("workflows") }),
+  ),
+  handler: async (ctx, args) => {
+    const run = await ctx.db.get(args.runId);
+    if (!run) return null;
+    return { ownerSubject: run.ownerSubject, workflowId: run.workflowId };
+  },
+});
+
 export const clearBrowserSession = internalMutation({
   args: { runId: v.id("runs") },
   returns: v.null(),

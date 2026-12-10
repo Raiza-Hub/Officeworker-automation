@@ -26,6 +26,10 @@ Both nodes share one browser profile (created per run) and one agent session wit
 
 Screenshots were captured per Browser Task over CDP (`Page.captureScreenshot` after attaching to the browsed page target) before the browser is stopped; the recording is fetched in run finalize after `browsers.stop`, which triggers the asynchronous upload. Because all Browser Task nodes in a run deliberately share one browser session (login persistence), the mp4 recording is per run/session and covers every browser task in it — each step's run-panel entry links to the same recording — while screenshots are per task.
 
+## Screenshot storage and access control
+
+Screenshots are uploaded to the R2 bucket under owner-scoped keys (`u/<ownerSubject>/w/<workflowId>/n/<nodeId>/...`) by the browser task action; only the object key is persisted on the run step (never inline bytes). Serving goes through `api.runScreenshots.getScreenshotUrl`, which checks the caller's identity against the run's owner and returns a short-lived presigned GET (1 h) — non-owners get `null`, and the bucket key layout keeps objects isolated per owner even before any presigning.
+
 ## How to reproduce
 
 ```bash
