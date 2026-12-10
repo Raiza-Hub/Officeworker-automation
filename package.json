@@ -13,6 +13,7 @@
   "dependencies": {
     "@ai-sdk/react": "^3.0.347",
     "@convex-dev/better-auth": "^0.13.1",
+    "@convex-dev/workflow": "^0.5.1",
     "@xyflow/react": "^13.0.3",
     "ai": "6.0.116",
     "aws4fetch": "^1.0.20",

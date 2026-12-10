@@ -104,4 +104,60 @@ export default defineSchema({
   })
     .index("by_workflow", ["workflowId"])
     .index("by_owner", ["ownerSubject"]),
+
+  // Durable workflow runs. A run snapshots the graph at start so execution is
+  // deterministic even if the workflow is edited later.
+  runs: defineTable({
+    ownerSubject: v.string(),
+    workflowId: v.id("workflows"),
+    workflowName: v.string(),
+    status: v.union(
+      v.literal("queued"),
+      v.literal("running"),
+      v.literal("succeeded"),
+      v.literal("failed"),
+    ),
+    graph: v.any(),
+    workflowRunId: v.optional(v.string()),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+    startedAt: v.optional(v.number()),
+    finishedAt: v.optional(v.number()),
+    error: v.optional(v.string()),
+  })
+    .index("by_workflow", ["workflowId"])
+    .index("by_owner", ["ownerSubject"]),
+
+  // Per-node execution records for a run. Logs/output are persisted so the UI
+  // can show them live and after completion; status drives canvas coloring.
+  runSteps: defineTable({
+    runId: v.id("runs"),
+    ownerSubject: v.string(),
+    nodeId: v.string(),
+    nodeType: v.string(),
+    label: v.string(),
+    order: v.number(),
+    status: v.union(
+      v.literal("queued"),
+      v.literal("running"),
+      v.literal("succeeded"),
+      v.literal("failed"),
+    ),
+    logs: v.array(v.string()),
+    output: v.optional(v.any()),
+    error: v.optional(v.string()),
+    attempts: v.number(),
+    startedAt: v.optional(v.number()),
+    finishedAt: v.optional(v.number()),
+  })
+    .index("by_run", ["runId"])
+    .index("by_run_order", ["runId", "order"]),
+
+  // Test/support seam: counts real executeNode side effects per (run,node) so
+  // idempotent resume can be asserted without duplicating external work.
+  runStepExecutions: defineTable({
+    runId: v.id("runs"),
+    nodeId: v.string(),
+    count: v.number(),
+  }).index("by_run_node", ["runId", "nodeId"]),
 });

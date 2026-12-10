@@ -20,7 +20,7 @@ import {
   type OnSelectionChangeParams,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { Maximize, Plus, Search, Sparkles, X, ZoomIn, ZoomOut } from "lucide-react";
+import { Maximize, Play, Plus, Search, Sparkles, X, ZoomIn, ZoomOut } from "lucide-react";
 import { WorkflowChatPanel } from "@/components/ai-chat/workflow-chat-panel";
 import { api } from "@convex/_generated/api";
 import type { Id } from "@convex/_generated/dataModel";
@@ -122,6 +122,7 @@ function WorkflowEditorInner({ workflowId }: { workflowId: string }) {
   const workflow = useQuery(api.workflows.get, { id });
   const saveGraph = useMutation(api.workflows.saveGraph);
   const rename = useMutation(api.workflows.rename);
+  const startRun = useMutation(api.runEngine.start);
 
   const [nodes, setNodes] = useState<RFNode[]>([]);
   const [edges, setEdges] = useState<Edge[]>([]);
@@ -131,6 +132,14 @@ function WorkflowEditorInner({ workflowId }: { workflowId: string }) {
   const [saveError, setSaveError] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [chatOpen, setChatOpen] = useState(false);
+  const [activeRunId, setActiveRunId] = useState<Id<"runs"> | null>(null);
+  const [runPanelOpen, setRunPanelOpen] = useState(false);
+  const [runError, setRunError] = useState<string | null>(null);
+  const runs = useQuery(api.runs.listForWorkflow, { workflowId: id });
+  // Default to latest run when opening the run panel.
+  const effectiveRunId = activeRunId ?? (runPanelOpen && runs && runs.length > 0 ? runs[0]._id : null);
+  const steps = useQuery(api.runs.listSteps, effectiveRunId ? { runId: effectiveRunId } : "skip");
+  const activeRun = useQuery(api.runs.get, effectiveRunId ? { runId: effectiveRunId } : "skip");
 
   if (workflow && hydratedFor !== workflow._id) {
     const parsed = workflowGraphSchema.safeParse(workflow.graph);
@@ -146,6 +155,15 @@ function WorkflowEditorInner({ workflowId }: { workflowId: string }) {
     () => nodes.find((node) => node.id === selectedNodeId) ?? null,
     [nodes, selectedNodeId],
   );
+
+  const displayNodes = useMemo(() => {
+    if (!steps) return nodes;
+    const byNode = new Map(steps.map((s) => [s.nodeId, s.status]));
+    return nodes.map((node) => {
+      const status = byNode.get(node.id);
+      return status ? { ...node, data: { ...node.data, runStatus: status } } : node;
+    });
+  }, [nodes, steps]);
 
   const onNodesChange: OnNodesChange<RFNode> = useCallback((changes) => {
     setNodes((current) => (changes as unknown as { applyTo: (n: RFNode[]) => RFNode[] }).applyTo(current));
@@ -181,6 +199,17 @@ function WorkflowEditorInner({ workflowId }: { workflowId: string }) {
       ),
     );
     setSaveState("idle");
+  };
+
+  const onRun = async () => {
+    setRunError(null);
+    setRunPanelOpen(true);
+    try {
+      const runId = await startRun({ workflowId: id });
+      setActiveRunId(runId);
+    } catch (error) {
+      setRunError(error instanceof Error ? error.message : "Run failed to start");
+    }
   };
 
   const onSave = async () => {
@@ -283,13 +312,21 @@ function WorkflowEditorInner({ workflowId }: { workflowId: string }) {
           >
             {saveState === "saving" ? "Saving…" : "Save"}
           </button>
+          <button
+            type="button"
+            onClick={() => void onRun()}
+            className="inline-flex items-center gap-2 rounded-lg border border-border bg-white px-4 py-2 text-sm font-medium text-foreground transition-colors hover:bg-muted"
+          >
+            <Play className="size-3.5" />
+            Run
+          </button>
         </div>
       </header>
 
       <div className="relative min-h-0 flex-1">
         <ReactFlow<RFNode, Edge>
           className="workflow-canvas"
-          nodes={nodes}
+          nodes={displayNodes}
           edges={edges}
           nodeTypes={nodeTypes}
           onNodesChange={onNodesChange}
@@ -341,8 +378,110 @@ function WorkflowEditorInner({ workflowId }: { workflowId: string }) {
             }}
           />
         ) : null}
+
+        {runPanelOpen ? (
+          <RunPanel
+            run={activeRun}
+            steps={steps ?? []}
+            runs={runs ?? []}
+            runError={runError}
+            onSelectRun={(runId) => setActiveRunId(runId)}
+            onClose={() => setRunPanelOpen(false)}
+          />
+        ) : null}
       </div>
     </main>
+  );
+}
+
+function statusBadge(status: string) {
+  const styles: Record<string, string> = {
+    queued: "bg-slate-100 text-slate-600",
+    running: "bg-amber-50 text-amber-700",
+    succeeded: "bg-emerald-50 text-emerald-700",
+    failed: "bg-red-50 text-red-700",
+  };
+  return <span className={cn("inline-flex rounded-full px-2 py-0.5 text-[10px] font-medium", styles[status] ?? styles.queued)}>{status}</span>;
+}
+
+function RunPanel({
+  run,
+  steps,
+  runs,
+  runError,
+  onSelectRun,
+  onClose,
+}: {
+  run: { _id: Id<"runs">; status: string; error?: string; createdAt: number; finishedAt?: number } | null | undefined;
+  steps: Array<{ _id: Id<"runSteps">; nodeId: string; nodeType: string; label: string; status: string; logs: string[]; output?: unknown; error?: string; attempts: number }>;
+  runs: Array<{ _id: Id<"runs">; status: string; createdAt: number }>;
+  runError: string | null;
+  onSelectRun: (id: Id<"runs">) => void;
+  onClose: () => void;
+}) {
+  return (
+    <aside className="workflow-floating-surface absolute right-4 top-4 z-10 flex max-h-[calc(100%-2rem)] w-[24rem] flex-col overflow-hidden rounded-xl border border-border bg-background">
+      <div className="flex items-center justify-between border-b border-border/70 px-4 py-3">
+        <div>
+          <p className="text-sm font-semibold text-foreground">Run</p>
+          <p className="text-[11px] text-muted-foreground">
+            {run ? <>Status: {statusBadge(run.status)}</> : "No run selected"}
+          </p>
+        </div>
+        <button type="button" onClick={onClose} className="rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground" aria-label="Close run panel">
+          <X className="size-4" />
+        </button>
+      </div>
+      {runs.length > 1 ? (
+        <div className="border-b border-border/70 px-4 py-2">
+          <select
+            className="w-full rounded-md border border-border bg-white px-2 py-1.5 text-xs"
+            value={run?._id ?? ""}
+            onChange={(e) => onSelectRun(e.target.value as Id<"runs">)}
+          >
+            {runs.map((r) => (
+              <option key={r._id} value={r._id}>
+                {new Date(r.createdAt).toLocaleTimeString()} · {r.status}
+              </option>
+            ))}
+          </select>
+        </div>
+      ) : null}
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
+        {runError ? <p className="mb-3 rounded-md bg-red-50 px-3 py-2 text-xs text-red-700">{runError}</p> : null}
+        {run?.error ? <p className="mb-3 rounded-md bg-red-50 px-3 py-2 text-xs text-red-700">{run.error}</p> : null}
+        <div className="space-y-3">
+          {steps.map((step) => (
+            <div key={step._id} className="rounded-lg border border-border/70 bg-white p-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="truncate text-xs font-medium text-foreground">{step.label}</p>
+                  <p className="text-[10px] text-muted-foreground">
+                    {step.nodeType}
+                    {step.attempts > 1 ? ` · ${step.attempts} attempts` : ""}
+                    {step.logs.some((l) => l.startsWith("Placeholder:")) ? " · placeholder" : ""}
+                  </p>
+                </div>
+                {statusBadge(step.status)}
+              </div>
+              {step.logs.length > 0 ? (
+                <div className="mt-2 space-y-1">
+                  {step.logs.map((log, i) => (
+                    <p key={i} className="font-mono text-[10px] leading-relaxed text-muted-foreground">{log}</p>
+                  ))}
+                </div>
+              ) : null}
+              {step.output !== undefined ? (
+                <pre className="mt-2 max-h-28 overflow-auto rounded bg-slate-50 p-2 text-[10px] text-slate-700">{JSON.stringify(step.output, null, 2)}</pre>
+              ) : null}
+              {step.error ? <p className="mt-2 text-[10px] text-red-600">{step.error}</p> : null}
+            </div>
+          ))}
+          {run && steps.length === 0 ? <p className="text-xs text-muted-foreground">Waiting for steps…</p> : null}
+          {!run ? <p className="text-xs text-muted-foreground">Press Run to execute this workflow.</p> : null}
+        </div>
+      </div>
+    </aside>
   );
 }
 
