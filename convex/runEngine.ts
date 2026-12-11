@@ -12,6 +12,7 @@ import type { Id } from "./_generated/dataModel";
 import { workflowGraphSchema } from "../src/lib/workflow-graph";
 import { planRunOrder, summarizeNodeForRun } from "../src/lib/run-planner";
 import { isVaultRef } from "../src/lib/vault-ref";
+import { assertRunnableWorkflow } from "../src/lib/run-validation";
 import type { WorkflowGraph } from "../src/lib/workflow-graph";
 
 const workflow = new WorkflowManager(components.workflow, {
@@ -293,6 +294,7 @@ export const start = mutation({
       throw new Error(`Invalid workflow graph${path}: ${issue?.message ?? "invalid graph"}`);
     }
     const graph = parsed.data;
+    assertRunnableWorkflow(graph as any);
     const order = planRunOrder(graph as any);
     const now = Date.now();
     const runId: Id<"runs"> = await ctx.db.insert("runs", {
@@ -343,6 +345,7 @@ export const restartRun = mutation({
     }
     const parsed = workflowGraphSchema.safeParse(run.graph);
     if (!parsed.success) throw new Error("Invalid workflow graph");
+    assertRunnableWorkflow(parsed.data as any);
     const plan = planRunOrder(parsed.data as WorkflowGraph).map((n) => summarizeNodeForRun(n)) as NodePlan[];
 
     // Reset failed step markers so the UI shows a fresh attempt, then start a

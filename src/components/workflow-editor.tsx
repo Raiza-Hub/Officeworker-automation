@@ -41,6 +41,8 @@ import {
 import type { WorkflowGraph } from "@/lib/workflow-graph";
 import { cn } from "@/lib/utils";
 import { isVaultRef } from "@/lib/vault-ref";
+import { validateWorkflowForRun } from "@/lib/run-validation";
+import { parseAllowedOrigins } from "@/lib/browser-task";
 
 type RFNode = Node<WorkflowNodeData, WorkflowNodeType>;
 
@@ -205,12 +207,57 @@ function WorkflowEditorInner({ workflowId }: { workflowId: string }) {
 
   const onRun = async () => {
     setRunError(null);
+    // Pre-run validation (node-level, actionable) before creating any run.
+    const graph = getGraph();
+    const parsed = workflowGraphSchema.safeParse(graph);
+    if (!parsed.success) {
+      const issue = parsed.error.issues[0];
+      const path = issue?.path.length ? ` (${issue.path.join(".")})` : "";
+      setRunPanelOpen(false);
+      setSaveState("error");
+      setSaveError(`Invalid workflow graph${path}: ${issue?.message ?? "invalid graph"}`);
+      return;
+    }
+    const issues = validateWorkflowForRun(parsed.data as any);
+    if (issues.length > 0) {
+      setRunPanelOpen(false);
+      setSaveState("error");
+      setSaveError(issues[0].message);
+      setSelectedNodeId(issues[0].nodeId);
+      return;
+    }
+    // Persist the current graph so the server runs exactly what the user sees.
+    try {
+      await saveGraph({ id, graph: parsed.data });
+      setSaveState("saved");
+      setSaveError(null);
+    } catch (error) {
+      setRunPanelOpen(false);
+      setSaveState("error");
+      setSaveError(error instanceof Error ? error.message : "Save failed");
+      return;
+    }
     setRunPanelOpen(true);
     try {
       const runId = await startRun({ workflowId: id });
       setActiveRunId(runId);
     } catch (error) {
       setRunError(error instanceof Error ? error.message : "Run failed to start");
+    }
+  };
+
+  const [retrying, setRetrying] = useState(false);
+  const onRetry = async () => {
+    if (!effectiveRunId) return;
+    setRunError(null);
+    setRetrying(true);
+    try {
+      const runId = await startRun({ workflowId: id });
+      setActiveRunId(runId);
+    } catch (error) {
+      setRunError(error instanceof Error ? error.message : "Retry failed to start");
+    } finally {
+      setRetrying(false);
     }
   };
 
@@ -389,6 +436,8 @@ function WorkflowEditorInner({ workflowId }: { workflowId: string }) {
             runs={runs ?? []}
             runError={runError}
             onSelectRun={(runId) => setActiveRunId(runId)}
+            onRetry={() => void onRetry()}
+            retrying={retrying}
             onClose={() => setRunPanelOpen(false)}
             onPreviewFile={(f) => setPreviewFile(f)}
           />
@@ -539,6 +588,8 @@ function RunPanel({
   runs,
   runError,
   onSelectRun,
+  onRetry,
+  retrying,
   onClose,
   onPreviewFile,
 }: {
@@ -547,6 +598,8 @@ function RunPanel({
   runs: Array<{ _id: Id<"runs">; status: string; createdAt: number }>;
   runError: string | null;
   onSelectRun: (id: Id<"runs">) => void;
+  onRetry: () => void;
+  retrying: boolean;
   onClose: () => void;
   onPreviewFile: (f: { fileId: Id<"files">; name: string }) => void;
 }) {
@@ -559,9 +612,21 @@ function RunPanel({
             {run ? <>Status: {statusBadge(run.status)}</> : "No run selected"}
           </p>
         </div>
-        <button type="button" onClick={onClose} className="rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground" aria-label="Close run panel">
-          <X className="size-4" />
-        </button>
+        <div className="flex items-center gap-2">
+          {run?.status === "failed" ? (
+            <button
+              type="button"
+              onClick={onRetry}
+              disabled={retrying}
+              className="rounded-md border border-border bg-white px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-50"
+            >
+              {retrying ? "Retrying…" : "Retry"}
+            </button>
+          ) : null}
+          <button type="button" onClick={onClose} className="rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground" aria-label="Close run panel">
+            <X className="size-4" />
+          </button>
+        </div>
       </div>
       {runs.length > 1 ? (
         <div className="border-b border-border/70 px-4 py-2">
@@ -985,6 +1050,9 @@ function NodeConfigPanel({
               onChange={(e) => setField({ allowedOrigins: e.target.value })}
               placeholder="example.com, *.example.com"
             />
+            {inputs.some((i) => i.type === "secret" && String(i.value ?? "").trim() !== "") && parseAllowedOrigins(String(data.allowedOrigins ?? "")).length === 0 ? (
+              <p className="text-[11px] text-red-600">Add the allowed origin for your secret inputs before running.</p>
+            ) : null}
             <span className="text-xs text-muted-foreground">Built-in field, empty by default.</span>
           </label>
         ) : null}

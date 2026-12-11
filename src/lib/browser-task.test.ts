@@ -77,4 +77,30 @@ describe("buildBrowserTaskRequest", () => {
     expect(req.task).toContain("(secret not configured)");
     expect(req.task).not.toContain("vault:");
   });
+
+  it("sends secret bindings only for the origins declared on the node", () => {
+    const req = buildBrowserTaskRequest({
+      node: {
+        nodeId: "b1",
+        nodeType: "browser-task",
+        label: "Log in",
+        goal: "Log in",
+        allowedOrigins: "https://a.example.com/path, b.example.com",
+        inputs: [
+          { id: "pw", label: "Password", type: "secret", value: "vault:secret_1" },
+          { id: "token", label: "Token", type: "secret", value: "vault:secret_2" },
+        ],
+      },
+      upstreamOutputs: {},
+      resolvedSecrets: { "vault:secret_1": "pw-1", "vault:secret_2": "tok-2" },
+    });
+    expect(req.allowedDomains).toEqual(["a.example.com", "b.example.com"]);
+    expect(req.secretBindings).toHaveLength(2);
+    for (const binding of req.secretBindings) {
+      expect(binding.allowedDomains).toEqual(["a.example.com", "b.example.com"]);
+      expect(binding.source).toEqual({ type: "inline", value: expect.any(String) });
+    }
+    // No undeclared origin sneaks in.
+    expect(req.secretBindings.flatMap((b) => b.allowedDomains)).not.toContain("example.com");
+  });
 });
