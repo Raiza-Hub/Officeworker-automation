@@ -29,8 +29,11 @@ function subtitleFor(type: WorkflowNodeType, data: WorkflowNodeData): string {
 const statusStyles: Record<string, { ring: string; badge: string; dot: string; label: string }> = {
   queued: { ring: "", badge: "bg-slate-100 text-slate-600", dot: "bg-slate-400", label: "Queued" },
   running: { ring: "ring-2 ring-amber-300/60 border-amber-300", badge: "bg-amber-50 text-amber-700", dot: "bg-amber-500 animate-pulse", label: "Running" },
+  awaiting_approval: { ring: "ring-2 ring-violet-300/60 border-violet-300", badge: "bg-violet-50 text-violet-700", dot: "bg-violet-500 animate-pulse", label: "Needs approval" },
   succeeded: { ring: "ring-2 ring-emerald-300/60 border-emerald-300", badge: "bg-emerald-50 text-emerald-700", dot: "bg-emerald-500", label: "Succeeded" },
   failed: { ring: "ring-2 ring-red-300/60 border-red-300", badge: "bg-red-50 text-red-700", dot: "bg-red-500", label: "Failed" },
+  rejected: { ring: "ring-2 ring-rose-300/60 border-rose-300", badge: "bg-rose-50 text-rose-700", dot: "bg-rose-500", label: "Rejected" },
+  skipped: { ring: "border-slate-200 opacity-60", badge: "bg-slate-100 text-slate-500", dot: "bg-slate-300", label: "Skipped" },
 };
 
 export function WorkflowNodeCard({ type, data, selected }: NodeProps) {
@@ -82,11 +85,27 @@ export function WorkflowNodeCard({ type, data, selected }: NodeProps) {
           <span className="size-1.5 rounded-full bg-blue-500" />
         </span>
       </div>
-      <Handle
-        type="source"
-        position={Position.Right}
-        className="!right-[-5px] !size-2.5 !rounded-full !border-2 !border-white !bg-blue-500"
-      />
+      {nodeType === "condition" ? (
+        <>
+          <Handle type="source" id="true" position={Position.Right} style={{ top: "38%" }} className="!right-[-5px] !size-2.5 !rounded-full !border-2 !border-white !bg-emerald-500" />
+          <Handle type="source" id="false" position={Position.Right} style={{ top: "68%" }} className="!right-[-5px] !size-2.5 !rounded-full !border-2 !border-white !bg-rose-400" />
+          <div className="pointer-events-none absolute right-3 top-[34%] text-[10px] text-emerald-700">true</div>
+          <div className="pointer-events-none absolute right-3 top-[64%] text-[10px] text-rose-600">false</div>
+        </>
+      ) : nodeType === "loop" ? (
+        <>
+          <Handle type="source" id="body" position={Position.Right} style={{ top: "38%" }} className="!right-[-5px] !size-2.5 !rounded-full !border-2 !border-white !bg-blue-500" />
+          <Handle type="source" id="done" position={Position.Right} style={{ top: "68%" }} className="!right-[-5px] !size-2.5 !rounded-full !border-2 !border-white !bg-slate-400" />
+          <div className="pointer-events-none absolute right-3 top-[34%] text-[10px] text-blue-700">body</div>
+          <div className="pointer-events-none absolute right-3 top-[64%] text-[10px] text-slate-600">done</div>
+        </>
+      ) : (
+        <Handle
+          type="source"
+          position={Position.Right}
+          className="!right-[-5px] !size-2.5 !rounded-full !border-2 !border-white !bg-blue-500"
+        />
+      )}
     </div>
   );
 }

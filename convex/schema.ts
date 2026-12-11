@@ -144,8 +144,11 @@ export default defineSchema({
     status: v.union(
       v.literal("queued"),
       v.literal("running"),
+      v.literal("awaiting_approval"),
       v.literal("succeeded"),
       v.literal("failed"),
+      v.literal("rejected"),
+      v.literal("skipped"),
     ),
     logs: v.array(v.string()),
     output: v.optional(v.any()),

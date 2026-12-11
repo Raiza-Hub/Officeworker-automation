@@ -36,6 +36,15 @@ export const markRunSucceeded = internalMutation({
   },
 });
 
+export const markRunEnded = internalMutation({
+  args: { runId: v.id("runs"), status: v.union(v.literal("succeeded"), v.literal("failed")), error: v.optional(v.string()) },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    await ctx.db.patch(args.runId, { status: args.status, error: args.error, finishedAt: Date.now(), updatedAt: Date.now() });
+    return null;
+  },
+});
+
 export const markRunFailed = internalMutation({
   args: { runId: v.id("runs"), error: v.string() },
   returns: v.null(),
@@ -46,13 +55,13 @@ export const markRunFailed = internalMutation({
       finishedAt: Date.now(),
       updatedAt: Date.now(),
     });
-    // Mark any still-queued/running step as failed so the UI settles.
+    // Mark any still-queued/running/awaiting step as failed so the UI settles.
     const steps = await ctx.db
       .query("runSteps")
       .withIndex("by_run", (q) => q.eq("runId", args.runId))
       .collect();
     for (const step of steps) {
-      if (step.status === "queued" || step.status === "running") {
+      if (step.status === "queued" || step.status === "running" || step.status === "awaiting_approval") {
         await ctx.db.patch(step._id, {
           status: "failed",
           error: args.error,
@@ -113,6 +122,117 @@ export const markStepSucceeded = internalMutation({
       finishedAt: Date.now(),
       logs: [...step.logs, args.log],
     });
+    return null;
+  },
+});
+
+export const markStepAwaitingApproval = internalMutation({
+  args: { runId: v.id("runs"), nodeId: v.string(), message: v.string() },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const step = await stepFor(ctx, args.runId, args.nodeId);
+    if (!step) return null;
+    if (step.status === "awaiting_approval") return null;
+    await ctx.db.patch(step._id, {
+      status: "awaiting_approval",
+      logs: [...step.logs, args.message],
+    });
+    return null;
+  },
+});
+
+export const markStepSkipped = internalMutation({
+  args: { runId: v.id("runs"), nodeId: v.string(), reason: v.string() },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const step = await stepFor(ctx, args.runId, args.nodeId);
+    if (!step) return null;
+    if (step.status === "succeeded" || step.status === "skipped") return null;
+    await ctx.db.patch(step._id, {
+      status: "skipped",
+      output: { skipped: true, reason: args.reason },
+      finishedAt: Date.now(),
+      logs: [...step.logs, args.reason],
+    });
+    return null;
+  },
+});
+
+export const markStepRejected = internalMutation({
+  args: { runId: v.id("runs"), nodeId: v.string(), reason: v.string() },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const step = await stepFor(ctx, args.runId, args.nodeId);
+    if (!step) return null;
+    if (step.status === "rejected") return null;
+    await ctx.db.patch(step._id, {
+      status: "rejected",
+      error: args.reason,
+      output: { approved: false, reason: args.reason },
+      finishedAt: Date.now(),
+      logs: [...step.logs, `Rejected: ${args.reason}`],
+    });
+    return null;
+  },
+});
+
+export const upsertLoopStep = internalMutation({
+  args: {
+    runId: v.id("runs"),
+    nodeId: v.string(),
+    nodeType: v.string(),
+    label: v.string(),
+    order: v.number(),
+    status: v.union(
+      v.literal("queued"),
+      v.literal("running"),
+      v.literal("succeeded"),
+      v.literal("failed"),
+      v.literal("skipped"),
+    ),
+    log: v.optional(v.string()),
+    output: v.optional(v.any()),
+    error: v.optional(v.string()),
+    artifacts: v.optional(v.any()),
+  },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const run = await ctx.db.get(args.runId);
+    if (!run) return null;
+    const existing = await stepFor(ctx, args.runId, args.nodeId);
+    const logs = existing?.logs ?? [];
+    if (args.log) logs.push(args.log);
+    const patch = {
+      status: args.status,
+      label: args.label,
+      order: args.order,
+      output: args.output ?? existing?.output,
+      error: args.error,
+      artifacts: args.artifacts ?? existing?.artifacts,
+      logs,
+      finishedAt: args.status === "succeeded" || args.status === "failed" || args.status === "skipped" ? Date.now() : existing?.finishedAt,
+      startedAt: args.status === "running" ? (existing?.startedAt ?? Date.now()) : existing?.startedAt,
+    };
+    if (existing) {
+      await ctx.db.patch(existing._id, patch);
+    } else {
+      await ctx.db.insert("runSteps", {
+        runId: args.runId,
+        ownerSubject: run.ownerSubject,
+        nodeId: args.nodeId,
+        nodeType: args.nodeType,
+        label: args.label,
+        order: args.order,
+        status: args.status,
+        logs,
+        output: args.output,
+        error: args.error,
+        artifacts: args.artifacts,
+        attempts: args.status === "running" ? 1 : 0,
+        startedAt: args.status === "running" ? Date.now() : undefined,
+        finishedAt: patch.finishedAt,
+      });
+    }
     return null;
   },
 });
@@ -303,6 +423,15 @@ export const get = query({
       finishedAt: run.finishedAt,
       error: run.error,
     };
+  },
+});
+
+export const getRunGraph = internalQuery({
+  args: { runId: v.id("runs") },
+  returns: v.any(),
+  handler: async (ctx, args) => {
+    const run = await ctx.db.get(args.runId);
+    return run?.graph ?? null;
   },
 });
 

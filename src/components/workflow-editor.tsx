@@ -540,10 +540,13 @@ function statusBadge(status: string) {
   const styles: Record<string, string> = {
     queued: "bg-slate-100 text-slate-600",
     running: "bg-amber-50 text-amber-700",
+    awaiting_approval: "bg-violet-100 text-violet-800",
     succeeded: "bg-emerald-50 text-emerald-700",
     failed: "bg-red-50 text-red-700",
+    rejected: "bg-rose-100 text-rose-800",
+    skipped: "bg-slate-100 text-slate-500",
   };
-  return <span className={cn("inline-flex rounded-full px-2 py-0.5 text-[10px] font-medium", styles[status] ?? styles.queued)}>{status}</span>;
+  return <span className={cn("inline-flex rounded-full px-2 py-0.5 text-[10px] font-medium", styles[status] ?? styles.queued)}>{status.replace(/_/g, " ")}</span>;
 }
 
 type StepArtifacts = {
@@ -603,6 +606,8 @@ function RunPanel({
   onClose: () => void;
   onPreviewFile: (f: { fileId: Id<"files">; name: string }) => void;
 }) {
+  const resolveApproval = useMutation(api.runEngine.resolveApproval);
+  const [resolving, setResolving] = useState<string | null>(null);
   return (
     <aside className="workflow-floating-surface absolute right-4 top-4 z-10 flex max-h-[calc(100%-2rem)] w-[24rem] flex-col overflow-hidden rounded-xl border border-border bg-background">
       <div className="flex items-center justify-between border-b border-border/70 px-4 py-3">
@@ -685,6 +690,33 @@ function RunPanel({
                 </a>
               ) : null}
               {step.error ? <p className="mt-2 text-[10px] text-red-600">{step.error}</p> : null}
+              {step.status === "awaiting_approval" && run ? (
+                <div className="mt-3 flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={resolving === step.nodeId}
+                    onClick={async () => {
+                      setResolving(step.nodeId);
+                      try { await resolveApproval({ runId: run._id, nodeId: step.nodeId, approved: true }); } finally { setResolving(null); }
+                    }}
+                    className="rounded-md bg-emerald-600 px-2.5 py-1.5 text-[11px] font-medium text-white disabled:opacity-60"
+                  >
+                    {resolving === step.nodeId ? "Working…" : "Approve"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={resolving === step.nodeId}
+                    onClick={async () => {
+                      const reason = window.prompt("Reason for rejection (optional):") ?? undefined;
+                      setResolving(step.nodeId);
+                      try { await resolveApproval({ runId: run._id, nodeId: step.nodeId, approved: false, note: reason || undefined }); } finally { setResolving(null); }
+                    }}
+                    className="rounded-md border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] font-medium text-rose-700 disabled:opacity-60"
+                  >
+                    Reject
+                  </button>
+                </div>
+              ) : null}
             </div>
           ))}
           {run && steps.length === 0 ? <p className="text-xs text-muted-foreground">Waiting for steps…</p> : null}
