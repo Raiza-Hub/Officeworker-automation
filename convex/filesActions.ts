@@ -1,9 +1,9 @@
 import { v } from "convex/values";
-import { internal } from "./_generated/api";
+import { internal, api } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { action } from "./_generated/server";
 import { MAX_FILE_BYTES } from "../src/lib/file-caps";
-import { presignR2, r2ConfigFromEnv } from "./r2";
+import { deleteR2Object, presignR2, r2ConfigFromEnv } from "./r2";
 
 // Upload/download actions live apart from the files queries/mutations so the
 // generated api type for convex/files.ts resolves without a self-reference
@@ -147,5 +147,44 @@ export const getDownloadUrl = action({
       method: "GET",
       expiresSeconds: 900,
     });
+  },
+});
+
+// Presigned GET (short-lived) for one specific version, so version history
+// can preview older lineage entries. Owner-checked via getVersionForOwner.
+export const getVersionDownloadUrl = action({
+  args: { fileId: v.id("files"), versionId: v.id("fileVersions") },
+  returns: v.string(),
+  handler: async (ctx, args): Promise<string> => {
+    const identity = await requireIdentity(ctx);
+    const version = await ctx.runQuery(internal.files.getVersionForOwner, {
+      fileId: args.fileId,
+      versionId: args.versionId,
+      subject: identity.subject,
+    });
+    if (!version || version.status !== "uploaded") {
+      throw new Error("File version not available");
+    }
+    const config = r2ConfigFromEnv(process.env);
+    return await presignR2(config, {
+      objectKey: version.objectKey,
+      method: "GET",
+      expiresSeconds: 900,
+    });
+  },
+});
+
+export const deleteFile = action({
+  args: { workflowId: v.id("workflows"), nodeId: v.string() },
+  returns: v.null(),
+  handler: async (ctx, args): Promise<null> => {
+    await requireIdentity(ctx);
+    const { objectKeys } = await ctx.runMutation(api.files.deleteForNode, {
+      workflowId: args.workflowId,
+      nodeId: args.nodeId,
+    });
+    const config = r2ConfigFromEnv(process.env);
+    await Promise.all(objectKeys.map((objectKey) => deleteR2Object(config, objectKey)));
+    return null;
   },
 });

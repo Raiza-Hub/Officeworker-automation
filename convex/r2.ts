@@ -60,3 +60,25 @@ export async function presignR2(
   );
   return signed.url;
 }
+
+export async function deleteR2Object(
+  config: ReturnType<typeof r2ConfigFromEnv>,
+  objectKey: string,
+): Promise<void> {
+  const client = new AwsClient({
+    service: "s3",
+    region: "auto",
+    accessKeyId: config.accessKeyId,
+    secretAccessKey: config.secretAccessKey,
+  });
+  const url = new URL(
+    `https://${config.bucket}.${config.accountId}.${R2_TLD}/${objectKey}`,
+  );
+  const signed = await client.sign(new Request(url, { method: "DELETE" }), {
+    aws: { signQuery: false },
+  });
+  const res = await fetch(signed);
+  if (!res.ok && res.status !== 404) {
+    throw new Error(`R2 delete failed (${res.status})`);
+  }
+}
