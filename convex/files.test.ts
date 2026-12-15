@@ -259,4 +259,35 @@ describe("files", () => {
       asB.mutation(api.files.completeUpload, { versionId: upload.versionId }),
     ).rejects.toThrow();
   });
+
+  it("returns an empty version history for a deleted or foreign file instead of throwing", async () => {
+    const asA = t.withIdentity(identityA);
+    const upload = await asA.action(api.filesActions.createUpload, {
+      workflowId,
+      nodeId: "node_file1",
+      name: "scores.xlsx",
+      mimeType: "application/octet-stream",
+      size: 1 * MB,
+    });
+    await asA.mutation(api.files.completeUpload, { versionId: upload.versionId });
+
+    await asA.mutation(api.files.deleteForNode, { workflowId, nodeId: "node_file1" });
+
+    // The preview modal runs this query during render; a throw here would
+    // crash the whole editor page.
+    const deleted = await asA.query(api.files.listVersions, { fileId: upload.fileId });
+    expect(deleted).toEqual([]);
+
+    // A foreign file must be indistinguishable from a missing one.
+    const other = await asA.action(api.filesActions.createUpload, {
+      workflowId,
+      nodeId: "node_file2",
+      name: "other.xlsx",
+      mimeType: "application/octet-stream",
+      size: 1 * MB,
+    });
+    const asB = t.withIdentity(identityB);
+    const foreign = await asB.query(api.files.listVersions, { fileId: other.fileId });
+    expect(foreign).toEqual([]);
+  });
 });

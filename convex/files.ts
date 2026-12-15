@@ -220,7 +220,13 @@ export const listVersions = query({
     if (!identity) {
       return [];
     }
-    await getOwnedFile(ctx.db, args.fileId, identity.subject);
+    // A deleted (or foreign) file yields an empty history instead of throwing:
+    // this query runs during render in FilePreviewModal, where a throw would
+    // crash the whole editor page.
+    const file = await ctx.db.get(args.fileId);
+    if (!file || file.ownerSubject !== identity.subject) {
+      return [];
+    }
     const versions = await ctx.db
       .query("fileVersions")
       .withIndex("by_file_version", (q) => q.eq("fileId", args.fileId))
