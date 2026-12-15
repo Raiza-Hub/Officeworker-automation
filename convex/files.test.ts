@@ -164,6 +164,73 @@ describe("files", () => {
     expect(url).toContain("X-Amz-Signature=");
   });
 
+  it("presigns a download for one specific older version (owner-checked)", async () => {
+    const asA = t.withIdentity(identityA);
+    const first = await asA.action(api.filesActions.createUpload, {
+      workflowId,
+      nodeId: "node_file1",
+      name: "scores.xlsx",
+      mimeType: "application/octet-stream",
+      size: 1 * MB,
+    });
+    await asA.mutation(api.files.completeUpload, { versionId: first.versionId });
+    const second = await asA.action(api.filesActions.createUpload, {
+      workflowId,
+      nodeId: "node_file1",
+      name: "scores-v2.xlsx",
+      mimeType: "application/octet-stream",
+      size: 2 * MB,
+    });
+    await asA.mutation(api.files.completeUpload, { versionId: second.versionId });
+
+    // An older version stays downloadable: its own object key is presigned.
+    const url = await asA.action(api.filesActions.getVersionDownloadUrl, {
+      fileId: first.fileId,
+      versionId: first.versionId,
+    });
+    expect(url).toContain("X-Amz-Signature=");
+    expect(url).toContain(`${first.fileId}-v1-`);
+
+    // Non-owners cannot presign any version.
+    const asB = t.withIdentity(identityB);
+    await expect(
+      asB.action(api.filesActions.getVersionDownloadUrl, {
+        fileId: first.fileId,
+        versionId: first.versionId,
+      }),
+    ).rejects.toThrow();
+
+    // A version row from a different file is rejected.
+    const other = await asA.action(api.filesActions.createUpload, {
+      workflowId,
+      nodeId: "node_file2",
+      name: "other.xlsx",
+      mimeType: "application/octet-stream",
+      size: 1 * MB,
+    });
+    await expect(
+      asA.action(api.filesActions.getVersionDownloadUrl, {
+        fileId: first.fileId,
+        versionId: other.versionId,
+      }),
+    ).rejects.toThrow();
+
+    // Pending versions are not downloadable.
+    const pending = await asA.action(api.filesActions.createUpload, {
+      workflowId,
+      nodeId: "node_file1",
+      name: "scores-v3.xlsx",
+      mimeType: "application/octet-stream",
+      size: 3 * MB,
+    });
+    await expect(
+      asA.action(api.filesActions.getVersionDownloadUrl, {
+        fileId: first.fileId,
+        versionId: pending.versionId,
+      }),
+    ).rejects.toThrow(/not available/i);
+  });
+
   it("refuses a download URL for a version that never completed uploading", async () => {
     const asA = t.withIdentity(identityA);
     const upload = await asA.action(api.filesActions.createUpload, {
@@ -191,5 +258,36 @@ describe("files", () => {
     await expect(
       asB.mutation(api.files.completeUpload, { versionId: upload.versionId }),
     ).rejects.toThrow();
+  });
+
+  it("returns an empty version history for a deleted or foreign file instead of throwing", async () => {
+    const asA = t.withIdentity(identityA);
+    const upload = await asA.action(api.filesActions.createUpload, {
+      workflowId,
+      nodeId: "node_file1",
+      name: "scores.xlsx",
+      mimeType: "application/octet-stream",
+      size: 1 * MB,
+    });
+    await asA.mutation(api.files.completeUpload, { versionId: upload.versionId });
+
+    await asA.mutation(api.files.deleteForNode, { workflowId, nodeId: "node_file1" });
+
+    // The preview modal runs this query during render; a throw here would
+    // crash the whole editor page.
+    const deleted = await asA.query(api.files.listVersions, { fileId: upload.fileId });
+    expect(deleted).toEqual([]);
+
+    // A foreign file must be indistinguishable from a missing one.
+    const other = await asA.action(api.filesActions.createUpload, {
+      workflowId,
+      nodeId: "node_file2",
+      name: "other.xlsx",
+      mimeType: "application/octet-stream",
+      size: 1 * MB,
+    });
+    const asB = t.withIdentity(identityB);
+    const foreign = await asB.query(api.files.listVersions, { fileId: other.fileId });
+    expect(foreign).toEqual([]);
   });
 });

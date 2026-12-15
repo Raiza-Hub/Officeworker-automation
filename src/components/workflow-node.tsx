@@ -1,9 +1,15 @@
 "use client";
 
+import { useQuery } from "convex/react";
 import { Clock3, MoreVertical, Paperclip, Play, Radio, type LucideIcon } from "lucide-react";
 import { Handle, Position, type NodeProps } from "@xyflow/react";
+import { api } from "@convex/_generated/api";
+import type { Id } from "@convex/_generated/dataModel";
 import { NodeIcon, nodeLabel } from "@/components/node-icon";
+import { FileTypeIcon } from "@/components/file-type-icon";
+import { useOpenFilePreview } from "@/components/file-preview/file-preview-context";
 import type { WorkflowNodeData, WorkflowNodeType } from "@/lib/workflow-graph";
+import { formatBytes } from "@/lib/file-caps";
 import { cn } from "@/lib/utils";
 
 type NodeDataWithPreview = WorkflowNodeData & {
@@ -11,6 +17,7 @@ type NodeDataWithPreview = WorkflowNodeData & {
   allowedOrigins?: string;
   triggerKind?: string;
   runStatus?: string;
+  workflowId?: string;
 };
 
 const statusStyles: Record<string, { ring: string; badge: string; dot: string; label: string }> = {
@@ -74,7 +81,84 @@ function FieldChips({ fields }: { fields: WorkflowNodeData["inputs"] }) {
   );
 }
 
-function NodePreview({ type, data }: { type: WorkflowNodeType; data: NodeDataWithPreview }) {
+function FileNodeCardFile({ workflowId, nodeId }: { workflowId: string; nodeId: string }) {
+  const fileRecord = useQuery(api.files.listForNode, {
+    workflowId: workflowId as Id<"workflows">,
+    nodeId,
+  });
+  const openPreview = useOpenFilePreview();
+
+  if (fileRecord === undefined) {
+    return (
+      <div className="flex min-h-9 items-center gap-2 rounded-sm border border-white/10 bg-white/5 px-2.5 py-2" aria-hidden="true">
+        <span className="size-[22px] animate-pulse rounded bg-white/10" />
+        <span className="h-3.5 w-28 animate-pulse rounded bg-white/10" />
+      </div>
+    );
+  }
+
+  if (fileRecord === null) {
+    return (
+      <div className="flex min-h-9 items-center gap-2 rounded-sm border border-white/10 bg-white/5 px-2.5 py-2 text-xs text-slate-300">
+        <Paperclip className="size-3.5 shrink-0" />
+        <span>No file attached yet</span>
+      </div>
+    );
+  }
+
+  const { latest } = fileRecord;
+  const pending = latest.status !== "uploaded";
+  const clickable = !pending && Boolean(openPreview);
+  const open = () =>
+    openPreview?.({ fileId: fileRecord.fileId, name: fileRecord.name, mimeType: latest.mimeType });
+
+  return (
+    <div
+      role={clickable ? "button" : undefined}
+      tabIndex={clickable ? 0 : undefined}
+      onClick={clickable ? open : undefined}
+      onKeyDown={
+        clickable
+          ? (e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                open();
+              }
+            }
+          : undefined
+      }
+      aria-label={clickable ? `Preview ${fileRecord.name}` : undefined}
+      title={clickable ? `Preview ${fileRecord.name}` : undefined}
+      className={cn(
+        "flex min-h-9 items-center gap-2 rounded-sm border border-white/10 bg-white/5 px-2.5 py-2 transition-colors",
+        clickable &&
+          "cursor-pointer hover:border-white/25 hover:bg-white/[0.07] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#4388e8]/50",
+      )}
+    >
+      <FileTypeIcon fileName={fileRecord.name} mimeType={latest.mimeType} size={22} />
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-xs font-medium leading-4 text-slate-200">
+          {fileRecord.name}
+        </span>
+        <span className="mt-1 flex items-center gap-1 text-[10px] leading-none text-slate-400">
+          <span className="tabular-nums">v{latest.version}</span>
+          <span className="text-white/15">·</span>
+          <span>{pending ? "Uploading…" : formatBytes(latest.size)}</span>
+        </span>
+      </span>
+    </div>
+  );
+}
+
+function NodePreview({
+  type,
+  data,
+  nodeId,
+}: {
+  type: WorkflowNodeType;
+  data: NodeDataWithPreview;
+  nodeId: string;
+}) {
   const fields = data.inputs;
   const origins = data.allowedOrigins
     ?.split(",")
@@ -98,10 +182,13 @@ function NodePreview({ type, data }: { type: WorkflowNodeType; data: NodeDataWit
   }
 
   if (type === "file") {
+    if (data.workflowId) {
+      return <FileNodeCardFile workflowId={data.workflowId} nodeId={nodeId} />;
+    }
     return (
       <div className="flex min-h-9 items-center gap-2 rounded-sm border border-white/10 bg-white/5 px-2.5 py-2 text-xs text-slate-300">
         <Paperclip className="size-3.5 shrink-0" />
-        <span>File attachment</span>
+        <span>No file attached yet</span>
       </div>
     );
   }
@@ -146,7 +233,7 @@ function NodePreview({ type, data }: { type: WorkflowNodeType; data: NodeDataWit
   );
 }
 
-export function WorkflowNodeCard({ type, data, selected }: NodeProps) {
+export function WorkflowNodeCard({ id, type, data, selected }: NodeProps) {
   const nodeType = type as WorkflowNodeType;
   const nodeData = data as NodeDataWithPreview;
   const runStatus = typeof nodeData.runStatus === "string" ? nodeData.runStatus : undefined;
@@ -186,7 +273,7 @@ export function WorkflowNodeCard({ type, data, selected }: NodeProps) {
       </div>
 
       <div className="px-3 pb-2.5">
-        <NodePreview type={nodeType} data={nodeData} />
+        <NodePreview type={nodeType} data={nodeData} nodeId={id} />
       </div>
 
       <div className="flex min-h-8 items-center justify-between border-t border-white/5 px-3 text-[10px] font-medium text-slate-400">

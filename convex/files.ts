@@ -220,7 +220,13 @@ export const listVersions = query({
     if (!identity) {
       return [];
     }
-    await getOwnedFile(ctx.db, args.fileId, identity.subject);
+    // A deleted (or foreign) file yields an empty history instead of throwing:
+    // this query runs during render in FilePreviewModal, where a throw would
+    // crash the whole editor page.
+    const file = await ctx.db.get(args.fileId);
+    if (!file || file.ownerSubject !== identity.subject) {
+      return [];
+    }
     const versions = await ctx.db
       .query("fileVersions")
       .withIndex("by_file_version", (q) => q.eq("fileId", args.fileId))
@@ -236,6 +242,37 @@ export const listVersions = query({
       sourceVersionIds: row.sourceVersionIds,
       createdAt: row.createdAt,
     }));
+  },
+});
+
+// Internal: one specific version row, for owner-checked presigning of version
+// history previews. Rejects versions that belong to a different file.
+export const getVersionForOwner = internalQuery({
+  args: { fileId: v.id("files"), versionId: v.id("fileVersions"), subject: v.string() },
+  returns: v.union(
+    v.null(),
+    v.object({
+      versionId: v.id("fileVersions"),
+      version: v.number(),
+      objectKey: v.string(),
+      size: v.number(),
+      mimeType: v.string(),
+      status: v.union(v.literal("pending"), v.literal("uploaded")),
+    }),
+  ),
+  handler: async (ctx, args) => {
+    const file = await ctx.db.get(args.fileId);
+    if (!file || file.ownerSubject !== args.subject) return null;
+    const version = await ctx.db.get(args.versionId);
+    if (!version || version.fileId !== args.fileId) return null;
+    return {
+      versionId: version._id,
+      version: version.version,
+      objectKey: version.objectKey,
+      size: version.size,
+      mimeType: version.mimeType,
+      status: version.status,
+    };
   },
 });
 
@@ -345,6 +382,32 @@ export const discardPendingVersion = internalMutation({
     if (!version || version.status !== "pending") return null;
     await ctx.db.delete(args.versionId);
     return null;
+  },
+});
+
+export const deleteForNode = mutation({
+  args: { workflowId: v.id("workflows"), nodeId: v.string() },
+  returns: v.object({ objectKeys: v.array(v.string()) }),
+  handler: async (ctx, args) => {
+    const identity = await requireIdentity(ctx);
+    const file = await ctx.db
+      .query("files")
+      .withIndex("by_workflow_node", (q) =>
+        q.eq("workflowId", args.workflowId).eq("nodeId", args.nodeId),
+      )
+      .unique();
+    if (!file || file.ownerSubject !== identity.subject) {
+      throw new Error("File not found");
+    }
+    const versions = await ctx.db
+      .query("fileVersions")
+      .withIndex("by_file_version", (q) => q.eq("fileId", file._id))
+      .collect();
+    for (const version of versions) {
+      await ctx.db.delete(version._id);
+    }
+    await ctx.db.delete(file._id);
+    return { objectKeys: versions.map((v) => v.objectKey) };
   },
 });
 

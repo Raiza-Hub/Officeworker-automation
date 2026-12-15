@@ -9,11 +9,13 @@ import type { PanelSavePayload } from "./types";
 export function PdfPanel({
   url,
   bytes,
+  editable = true,
   onLoaded,
   onRegisterSave,
 }: {
   url: string;
   bytes: ArrayBuffer;
+  editable?: boolean;
   onLoaded?: () => void;
   onRegisterSave?: (save: (() => Promise<PanelSavePayload | null>) | null) => void;
 }) {
@@ -55,7 +57,7 @@ export function PdfPanel({
   }, []);
 
   useEffect(() => {
-    if (!onRegisterSave) return;
+    if (!onRegisterSave || !editable) return;
     onRegisterSave(async () => {
       if (fields.length === 0) return null;
       const { PDFDocument, PDFTextField, PDFCheckBox, PDFOptionList, PDFRadioGroup } = await import("pdf-lib");
@@ -75,7 +77,7 @@ export function PdfPanel({
       return { bytes: out, mimeType: "application/pdf" };
     });
     return () => onRegisterSave(null);
-  }, [onRegisterSave, fields, values]);
+  }, [onRegisterSave, editable, fields, values]);
 
   const fieldInputs = useMemo(
     () =>
@@ -123,8 +125,9 @@ export function PdfPanel({
       <div className="flex items-center justify-between border-b border-border/70 px-3 py-2">
         <span className="text-xs font-medium text-muted-foreground">
           {fields.length > 0 ? `${fields.length} form field(s)` : "No form fields"}
+          {!editable ? " · view only" : ""}
         </span>
-        {fields.length > 0 ? (
+        {fields.length > 0 && editable ? (
           <button
             type="button"
             onClick={() => setShowFill((v) => !v)}

@@ -22,7 +22,7 @@ import {
   type OnSelectionChangeParams,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { AlignLeft, Braces, Camera, ChevronDown, ChevronUp, Eye, Hash, KeyRound, Maximize, Menu, Play, Plus, ScrollText, Search, SlidersHorizontal, Sparkles, Tag, Trash2, Upload, X, ZoomIn, ZoomOut } from "lucide-react";
+import { AlignLeft, Braces, Camera, ChevronDown, ChevronUp, Hash, KeyRound, Maximize, Menu, Play, Plus, ScrollText, Search, SlidersHorizontal, Sparkles, Tag, Trash2, Upload, X, ZoomIn, ZoomOut } from "lucide-react";
 import { WorkflowChatPanel } from "@/components/ai-chat/workflow-chat-panel";
 import { Button } from "@/components/ui/button";
 import { UserProfileMenu } from "@/components/user-profile-menu";
@@ -33,6 +33,9 @@ import { WorkflowNodeCard } from "@/components/workflow-node";
 import { NodeIcon, nodeLabel } from "@/components/node-icon";
 import { FileNodeAttachments } from "@/components/file-node-attachments";
 import { FilePreviewModal } from "@/components/file-preview/file-preview-modal";
+import { FilePreviewContext } from "@/components/file-preview/file-preview-context";
+import type { PreviewTarget } from "@/components/file-preview/types";
+import { FileTypeIcon } from "@/components/file-type-icon";
 import {
   createWorkflowNode,
   isGoalBearingType,
@@ -233,7 +236,8 @@ function WorkflowEditorInner({ workflowId }: { workflowId?: string }) {
   const [activeRunId, setActiveRunId] = useState<Id<"runs"> | null>(null);
   const [runPanelOpen, setRunPanelOpen] = useState(false);
   const [runError, setRunError] = useState<string | null>(null);
-  const [previewFile, setPreviewFile] = useState<{ fileId: Id<"files">; name: string; mimeType?: string } | null>(null);
+  const [previewFile, setPreviewFile] = useState<PreviewTarget | null>(null);
+  const openFilePreview = useCallback((file: PreviewTarget) => setPreviewFile(file), []);
   const runs = useQuery(api.runs.listForWorkflow, effectiveId ? { workflowId: effectiveId } : "skip");
   // Default to latest run when opening the run panel.
   const effectiveRunId = activeRunId ?? (runs && runs.length > 0 ? runs[0]._id : null);
@@ -295,13 +299,24 @@ function WorkflowEditorInner({ workflowId }: { workflowId?: string }) {
   );
 
   const displayNodes = useMemo(() => {
-    if (!steps) return nodes;
-    const byNode = new Map(steps.map((s) => [s.nodeId, s.status]));
+    const byNode = steps ? new Map(steps.map((s) => [s.nodeId, s.status])) : null;
     return nodes.map((node) => {
-      const status = byNode.get(node.id);
-      return status ? { ...node, data: { ...node.data, runStatus: status } } : node;
+      const status = byNode?.get(node.id);
+      if (node.type !== "file") {
+        return status ? { ...node, data: { ...node.data, runStatus: status } } : node;
+      }
+      // File nodes additionally carry the active workflow id (render-time
+      // only, never persisted) so the card can show the current attachment.
+      return {
+        ...node,
+        data: {
+          ...node.data,
+          ...(status ? { runStatus: status } : {}),
+          ...(effectiveId ? { workflowId: effectiveId } : {}),
+        },
+      };
     });
-  }, [nodes, steps]);
+  }, [nodes, steps, effectiveId]);
 
   const onNodesChange: OnNodesChange<RFNode> = useCallback((changes) => {
     setNodes((changes as unknown as { applyTo: (n: RFNode[]) => RFNode[] }).applyTo(readNodes()));
@@ -589,6 +604,7 @@ function WorkflowEditorInner({ workflowId }: { workflowId?: string }) {
       </header>
 
       <div className="flex min-h-0 flex-1">
+        <FilePreviewContext.Provider value={openFilePreview}>
         <div
           className={cn(
             "h-full shrink-0 overflow-hidden transition-[width] duration-200 ease-out motion-reduce:transition-none",
@@ -610,6 +626,7 @@ function WorkflowEditorInner({ workflowId }: { workflowId?: string }) {
             onNodesChange={onNodesChange}
             onEdgesChange={onEdgesChange}
             onConnect={onConnect}
+            onNodeClick={(_, node) => setSelectedNodeId(node.id)}
             onSelectionChange={onSelectionChange}
             onMoveEnd={(_, viewport) => writeEditorViewport(viewport)}
             defaultViewport={initialViewport}
@@ -652,9 +669,12 @@ function WorkflowEditorInner({ workflowId }: { workflowId?: string }) {
             ensureWorkflowId={ensureWorkflowId}
             latestRunId={effectiveRunId}
             latestStep={steps?.find((s) => s.nodeId === selectedNode.id)}
-            onPreviewFile={(f) => setPreviewFile(f)}
+            onPreviewFile={openFilePreview}
             onChange={updateSelected}
-            onClose={() => setSelectedNodeId(null)}
+            onClose={() => {
+              setSelectedNodeId(null);
+              setNodes(readNodes().map((n) => (n.selected ? { ...n, selected: false } : n)));
+            }}
             onDelete={() => {
               setNodes(readNodes().filter((n) => n.id !== selectedNode.id));
               setEdges(readEdges().filter((e) => e.source !== selectedNode.id && e.target !== selectedNode.id));
@@ -662,56 +682,26 @@ function WorkflowEditorInner({ workflowId }: { workflowId?: string }) {
             }}
           />
         ) : null}
+        </FilePreviewContext.Provider>
       </div>
     </main>
   );
 }
 
-// Output file chip for Process File steps: click to download via a
-// short-lived owner-checked presigned URL.
 function StepFileChip({ file, onPreview }: { file: { fileId: Id<"files">; name: string }; onPreview: (f: { fileId: Id<"files">; name: string }) => void }) {
-  const getDownloadUrl = useAction(api.filesActions.getDownloadUrl);
-  const [downloading, setDownloading] = useState(false);
-  const download = async () => {
-    setDownloading(true);
-    try {
-      const url = await getDownloadUrl({ fileId: file.fileId });
-      if (url) window.open(url, "_blank", "noopener");
-    } finally {
-      setDownloading(false);
-    }
-  };
   return (
-    <div className="mt-2 flex items-center gap-1.5">
-      <button
-        type="button"
-        onClick={() => onPreview(file)}
-        className="inline-flex items-center gap-1.5 rounded-md border border-border bg-muted/50 px-2 py-1 text-[10px] font-medium text-foreground transition-colors hover:bg-muted"
-        title={`Preview ${file.name}`}
-      >
-        <Eye className="size-3" />
-        {file.name}
-      </button>
-      <button
-        type="button"
-        onClick={() => void download()}
-        disabled={downloading}
-        className="flex size-6 items-center justify-center rounded-md border border-border text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
-        aria-label="Download file"
-        title="Download"
-      >
-        <svg viewBox="0 0 24 24" className="size-3" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-          <polyline points="7 10 12 15 17 10" />
-          <line x1="12" x2="12" y1="15" y2="3" />
-        </svg>
-      </button>
-    </div>
+    <button
+      type="button"
+      onClick={() => onPreview(file)}
+      className="mt-2 flex w-full items-center gap-2 rounded-md border border-white/[0.08] bg-white/[0.03] px-2.5 py-2 text-left transition-[background-color,border-color] duration-100 hover:border-white/[0.16] hover:bg-white/[0.05]"
+      title={`Preview ${file.name}`}
+    >
+      <FileTypeIcon fileName={file.name} size={22} />
+      <span className="min-w-0 flex-1 truncate text-[11px] font-medium text-foreground/90">{file.name}</span>
+    </button>
   );
 }
 
-// Latest Process File output chip on the node panel: opens the preview modal
-// (the output is a normal lineage file keyed to the process node).
 function ProcessFileOutputPreview({
   workflowId,
   nodeId,
@@ -719,7 +709,7 @@ function ProcessFileOutputPreview({
 }: {
   workflowId: string;
   nodeId: string;
-  onPreviewFile?: (f: { fileId: Id<"files">; name: string }) => void;
+  onPreviewFile?: (file: PreviewTarget) => void;
 }) {
   const fileRecord = useQuery(api.files.listForNode, {
     workflowId: workflowId as Id<"workflows">,
@@ -728,28 +718,19 @@ function ProcessFileOutputPreview({
   if (!fileRecord || fileRecord.latest.status !== "uploaded") return null;
   return (
     <div className="border-t border-border/70 px-4 py-4">
-      <span className="text-sm font-medium text-foreground">Output</span>
-      <div className="mt-2 rounded-lg border border-border/80 bg-muted/40 p-2.5">
-        <div className="flex items-center gap-2">
-          <div className="min-w-0 flex-1">
-            <p className="truncate text-sm font-medium text-foreground">{fileRecord.name}</p>
-            <p className="mt-0.5 text-xs text-muted-foreground">
-              v{fileRecord.latest.version} · {fileRecord.latest.mimeType}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() =>
-              onPreviewFile?.({ fileId: fileRecord.fileId, name: fileRecord.name })
-            }
-            className="inline-flex items-center gap-1.5 rounded-md border border-border px-2 py-1 text-xs font-medium text-foreground transition-colors hover:bg-muted"
-            title="Preview output"
-          >
-            <Eye className="size-3.5" />
-            Preview
-          </button>
+      <span className="text-xs font-medium text-muted-foreground">Output</span>
+      <button
+        type="button"
+        onClick={() => onPreviewFile?.({ fileId: fileRecord.fileId, name: fileRecord.name })}
+        className="mt-2 flex w-full items-center gap-2.5 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2.5 py-2 text-left transition-[background-color,border-color] duration-100 hover:border-white/[0.16] hover:bg-white/[0.05]"
+        title="Preview output"
+      >
+        <FileTypeIcon fileName={fileRecord.name} mimeType={fileRecord.latest.mimeType} size={28} />
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-[12px] font-medium text-foreground">{fileRecord.name}</p>
+          <p className="mt-0.5 text-[11px] text-muted-foreground">v{fileRecord.latest.version}</p>
         </div>
-      </div>
+      </button>
     </div>
   );
 }
@@ -1263,7 +1244,7 @@ function NodeConfigPanel({
   onChange: (updater: (data: WorkflowNodeData) => WorkflowNodeData) => void;
   onClose: () => void;
   onDelete: () => void;
-  onPreviewFile?: (f: { fileId: Id<"files">; name: string }) => void;
+  onPreviewFile?: (file: PreviewTarget) => void;
 }) {
   const nodeType = node.type as WorkflowNodeType;
   const data = node.data as WorkflowNodeData & { goal?: string; allowedOrigins?: string; triggerKind?: string };
@@ -1406,6 +1387,8 @@ function NodeConfigPanel({
         ) : null}
 
         <div className={cn("flex flex-col gap-2.5", (isTrigger || hasGoal || isBrowserTask) && "border-t border-border/60 pt-4")}>
+          {nodeType !== "file" ? (
+          <>
           <span className="text-xs font-medium text-muted-foreground">
             Add an input
           </span>
@@ -1514,6 +1497,8 @@ function NodeConfigPanel({
                 );
               })}
             </div>
+          ) : null}
+          </>
           ) : null}
 
           {nodeType === "file" ? (
