@@ -5,8 +5,10 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { api } from "@convex/_generated/api";
 import { authClient } from "@/lib/auth-client";
-import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
+import { syncDraftSubject, useWorkflowDraft } from "@/lib/workflow-draft-store";
 import { Button } from "@/components/ui/button";
+import { UserProfileMenu } from "@/components/user-profile-menu";
+import { Wave } from "@/components/ui/wave";
 import {
   Card,
   CardContent,
@@ -14,19 +16,10 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 
 export function WorkspaceShell() {
   const router = useRouter();
   const syncMe = useMutation(api.me.syncMe);
-  const createWorkflow = useMutation(api.workflows.create);
   const me = useQuery(api.me.getMe);
   const workflows = useQuery(api.workflows.listMine);
   const [creating, setCreating] = useState(false);
@@ -35,61 +28,46 @@ export function WorkspaceShell() {
     void syncMe().catch(() => undefined);
   }, [syncMe]);
 
+  useEffect(() => {
+    if (!me) return;
+    syncDraftSubject(me.user.subject);
+  }, [me]);
+
   const signOut = async () => {
     await authClient.signOut();
     router.push("/sign-in");
     router.refresh();
   };
 
-  const onCreate = async () => {
+  // A new workflow is just a cleared draft: `/` opens the blank editor and the
+  // workflow row is created lazily on the first save/run.
+  const onCreate = () => {
     setCreating(true);
-    try {
-      const id = await createWorkflow({ name: "Untitled workflow" });
-      router.push(`/workflows/${id}`);
-    } finally {
-      setCreating(false);
-    }
+    useWorkflowDraft.getState().reset();
+    router.push("/");
   };
 
   if (!me) {
     return (
       <main className="flex min-h-svh items-center justify-center p-6">
-        <p className="text-sm text-muted-foreground">Loading workspace…</p>
+        <div className="flex flex-col items-center gap-3 text-muted-foreground">
+          <Wave className="h-4 w-8 text-foreground/70" />
+          <p className="text-sm">Loading workspace…</p>
+        </div>
       </main>
     );
   }
-
-  const initials = me.user.name
-    .split(" ")
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((part) => part[0]?.toUpperCase() ?? "")
-    .join("");
 
   return (
     <main className="flex min-h-svh flex-col p-6">
       <header className="flex items-center justify-between">
         <span className="text-sm font-semibold">Officeworker Automation</span>
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button variant="ghost" className="h-9 w-9 rounded-full p-0">
-              <Avatar className="h-9 w-9">
-                {me.user.imageUrl ? (
-                  <AvatarImage src={me.user.imageUrl} alt={me.user.name} />
-                ) : null}
-                <AvatarFallback>{initials || "?"}</AvatarFallback>
-              </Avatar>
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            <DropdownMenuLabel>
-              <div className="text-sm font-medium">{me.user.name}</div>
-              <div className="text-xs text-muted-foreground">{me.user.email}</div>
-            </DropdownMenuLabel>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem onClick={() => void signOut()}>Sign out</DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
+        <UserProfileMenu
+          name={me.user.name}
+          email={me.user.email}
+          imageUrl={me.user.imageUrl}
+          onSignOut={() => void signOut()}
+        />
       </header>
 
       <div className="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-6 py-10">
