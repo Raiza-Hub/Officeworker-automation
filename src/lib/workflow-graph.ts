@@ -66,6 +66,8 @@ const browserTaskDataSchema = z.object({
 
 const fileDataSchema = z.object({
   ...baseFields,
+  chatAttachmentKey: z.string().min(1).optional(),
+  chatAttachmentImported: z.boolean().optional(),
 });
 
 const goalOnlyDataSchema = z.object({

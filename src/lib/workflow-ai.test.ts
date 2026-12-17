@@ -172,13 +172,15 @@ describe("applyGraphPatch", () => {
 });
 
 describe("prompt builders", () => {
-  it("includes attachment manifest and assignment rule", () => {
+  it("includes attachment manifest and File node import rule", () => {
     const messages = buildGenerationMessages("Do the thing", [
       { key: "k1", name: "report.pdf", mediaType: "application/pdf", size: 10 },
     ]);
     expect(messages[0].content).toContain("report.pdf");
     expect(messages[0].content).toContain("key: k1");
-    expect(messages[0].content).toContain("attachment key");
+    expect(messages[0].content).toContain("chatAttachmentKey");
+    expect(messages[0].content).toContain("File node");
+    expect(messages[0].content).not.toContain("value set to the attachment key");
   });
 });
 

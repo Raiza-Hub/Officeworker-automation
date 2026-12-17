@@ -30,6 +30,86 @@ export type ChatMessage = { role: "system" | "user" | "assistant"; content: stri
 
 export type AttachmentRef = { key: string; name: string; mediaType: string; size: number };
 
+export function ensureChatAttachmentsHaveFileNodes(
+  graph: WorkflowGraph,
+  attachments: AttachmentRef[],
+): WorkflowGraph {
+  if (attachments.length === 0) return graph;
+
+  const nodes = [...graph.nodes];
+  let edges = [...graph.edges];
+  const nodeIds = new Set(nodes.map((node) => node.id));
+  const edgeIds = new Set(edges.map((edge) => edge.id));
+  let maxY = nodes.reduce((max, node) => Math.max(max, node.position.y), 0);
+
+  for (const attachment of attachments) {
+    const matchingFileNodes = nodes.filter((node) =>
+      node.type === "file" &&
+      (node.data as { chatAttachmentKey?: string }).chatAttachmentKey === attachment.key,
+    );
+    let fileNode = matchingFileNodes[0];
+
+    if (matchingFileNodes.length > 1) {
+      const canonicalId = matchingFileNodes[0].id;
+      const duplicateIds = new Set(matchingFileNodes.slice(1).map((node) => node.id));
+      for (const duplicateId of duplicateIds) nodeIds.delete(duplicateId);
+      for (const edge of edges) {
+        if (duplicateIds.has(edge.source)) edge.source = canonicalId;
+        if (duplicateIds.has(edge.target)) edge.target = canonicalId;
+      }
+      edges = edges.filter((edge) => edge.source !== edge.target);
+      const seenConnections = new Set<string>();
+      edges = edges.filter((edge) => {
+        const key = `${edge.source}|${edge.target}|${edge.sourceHandle ?? ""}|${edge.targetHandle ?? ""}`;
+        if (seenConnections.has(key)) return false;
+        seenConnections.add(key);
+        return true;
+      });
+      nodes.splice(0, nodes.length, ...nodes.filter((node) => !duplicateIds.has(node.id)));
+    }
+
+    if (!fileNode) {
+      const suffix = attachment.key.replace(/[^a-zA-Z0-9_-]/g, "_").slice(-48) || "attachment";
+      const baseId = `chat_file_${suffix}`;
+      let id = baseId;
+      let duplicate = 2;
+      while (nodeIds.has(id)) id = `${baseId}_${duplicate++}`;
+      nodeIds.add(id);
+      maxY += 150;
+      fileNode = {
+        id,
+        type: "file",
+        position: { x: 0, y: maxY },
+        data: {
+          label: attachment.name,
+          inputs: [],
+          chatAttachmentKey: attachment.key,
+          chatAttachmentImported: false,
+        },
+      };
+      nodes.push(fileNode);
+    }
+
+    const processFileNodes = nodes.filter((node) => node.type === "process-file");
+    // When there is one unambiguous processor, make the attachment edge
+    // deterministic even if the model omitted it. Multiple processors need
+    // task-specific routing, which the graph model supplies.
+    if (
+      processFileNodes.length === 1 &&
+      !edges.some((edge) => edge.source === fileNode!.id && edge.target === processFileNodes[0].id)
+    ) {
+      const baseEdgeId = `edge_${fileNode.id}_${processFileNodes[0].id}`;
+      let id = baseEdgeId;
+      let duplicate = 2;
+      while (edgeIds.has(id)) id = `${baseEdgeId}_${duplicate++}`;
+      edgeIds.add(id);
+      edges.push({ id, source: fileNode.id, target: processFileNodes[0].id });
+    }
+  }
+
+  return { nodes, edges };
+}
+
 function extractJsonObject(text: string): string | null {
   const start = text.indexOf("{");
   const end = text.lastIndexOf("}");
@@ -261,20 +341,25 @@ WorkflowNode:
 Node types (exactly 10): trigger, input, browser-task, file, process-file, llm-step, condition, loop, human-approval, output.
 
 Data by type:
-- trigger: {"label":string,"triggerKind":"manual"|"schedule","inputs":CustomInput[]}
+- trigger: {"label":string,"triggerKind":"manual"|"schedule"}
 - input: {"label":string,"inputs":CustomInput[]}
 - browser-task: {"label":string,"goal":string (REQUIRED, non-empty),"allowedOrigins":string (REQUIRED, comma-separated origins or empty string ""),"inputs":CustomInput[]}
-- file: {"label":string,"inputs":CustomInput[]}
-- process-file|llm-step|condition|loop|human-approval|output: {"label":string,"goal":string (REQUIRED, non-empty),"inputs":CustomInput[]}
+- file: {"label":string,"chatAttachmentKey"?:string,"chatAttachmentImported"?:boolean}
+- process-file|llm-step|condition|loop|human-approval|output: {"label":string,"goal":string (REQUIRED, non-empty)}
 
-CustomInput: {"id":string,"label":string,"type":"text"|"number"|"secret"|"file","value":string}
+CustomInput: {"id":string,"label":string,"type":"text"|"number"|"secret","value":string}
 
 Rules:
 - Every goal-bearing node (browser-task, process-file, llm-step, condition, loop, human-approval, output) MUST have a meaningful non-empty goal that states assumptions.
-- Missing concrete values (URLs, credentials, file names, account names) MUST be represented as empty input slots (value:"") with a clear label and correct type; do NOT invent secrets/URLs.
+- Add CustomInput fields only to Input nodes (keep browser-task inputs as []). Other nodes receive their data through goals, graph edges, dedicated File node attachments, or their own configuration.
+- Missing concrete values (URLs, credentials, account names) MUST be represented as empty text/number/secret input slots on Input nodes (value:"") connected to the steps that need them; do NOT invent secrets/URLs.
+- File nodes do not use CustomInput fields. A File node contains one real uploaded file.
+- For every available chat attachment, create or reuse one File node with chatAttachmentKey set to that attachment's exact key and chatAttachmentImported set to false. Never put chat attachment keys into CustomInput values.
+- In graph edits, reuse an existing File node whose chatAttachmentKey matches an available attachment; do not make duplicate File nodes for the same key. Preserve its node id and any existing edges unless the user's instruction changes them.
+- Connect File nodes to the Process File node(s) that need their contents. Add a Process File node when the user's request requires processing an attached file and no suitable one exists. A Browser Task or LLM Step cannot read attached file bytes directly; do not connect a file to those nodes as a substitute for file access.
 - browser-task MUST include allowedOrigins ("" when unknown).
-- Use stable string ids (e.g. "trigger-1", "browser-1"). Positions should flow top-to-bottom (x around 0, y increasing by ~140).
-- Connect nodes with edges: {"id":string,"source":nodeId,"target":nodeId}.
+- Use stable string ids (e.g. "trigger-1", "browser-1"). Positions should flow left-to-right with staggered y offsets for branches and steps (x increasing by ~370, y varied around 60-320).
+- Connect nodes with edges: {"id":string,"source":nodeId,"target":nodeId,"sourceHandle"?:string}. For edges leaving a "condition" node, ALWAYS set "sourceHandle" to "true" or "false". For edges leaving a "loop" node, ALWAYS set "sourceHandle" to "body" or "done".
 - "explanation" must be a short, friendly chat message (2-5 sentences) explaining what you built/changed and what the user should fill in next. Refer to nodes by label.`;
 
 function formatAttachments(attachments: AttachmentRef[]): string {
@@ -309,7 +394,7 @@ export function buildGenerationMessages(prompt: string, attachments: AttachmentR
       content:
         GRAPH_CONTRACT +
         "\n\nProduce a complete, valid workflow graph for the user's task. Be concrete in goals and conservative about unknown values (leave them as empty inputs)." +
-        "\n\nAttachment handling: the user may attach files. When an attachment clearly belongs to a step, assign it by adding a CustomInput with type \"file\" and value set to the attachment key (and a clear label). Also prefer adding/using a File node when a file is a primary workflow input. Do not invent attachment keys; only use keys from the provided list." +
+        "\n\nAttachment handling: chat attachments are copied into workflow File node slots after the graph is validated. Create or reuse a File node for each available attachment using its exact key in chatAttachmentKey, set chatAttachmentImported to false, and connect it to the appropriate Process File node(s). If the task needs file processing, create a Process File node if needed. Do not create file-type CustomInput fields or invent attachment keys." +
         `\n\nAvailable attachments:\n${formatAttachments(attachments)}`,
     },
     { role: "user", content: prompt },
@@ -326,7 +411,7 @@ export function buildPatchMessages(
     {
       role: "system",
       content:
-        `You edit an existing workflow graph. Return ONLY a JSON patch object (no markdown, no commentary). Use the patch schema.\n\nRules:\n- Only include nodes/edges you are adding or changing in upsertNodes/upsertEdges.\n- Do NOT include untouched nodes; they are preserved automatically.\n- Set removeNodeIds/removeEdgeIds only for items that must be deleted.\n- The merged graph MUST remain valid per the contract.\n- Preserve existing node ids when editing an existing node; keep user-authored values unless the instruction changes them.\n- Missing concrete values remain empty input slots (value:""); do not invent secrets/URLs.\n- For attachments, assign by adding a file-type input with value = attachment key; only use keys from the provided list.\n- Never invent, echo, or modify secret input values ("[saved secret]" placeholders are opaque); keep secret inputs empty or untouched.\n- "explanation" must describe what you changed.\n\n` +
+        `You edit an existing workflow graph. Return ONLY a JSON patch object (no markdown, no commentary). Use the patch schema.\n\nRules:\n- Only include nodes/edges you are adding or changing in upsertNodes/upsertEdges.\n- Do NOT include untouched nodes; they are preserved automatically.\n- Set removeNodeIds/removeEdgeIds only for items that must be deleted.\n- The merged graph MUST remain valid per the contract.\n- Preserve existing node ids when editing an existing node; keep user-authored values unless the instruction changes them.\n- Add CustomInput fields only to Input nodes (keep browser-task inputs as []). Never create a file-type CustomInput or put a chat attachment key in a CustomInput.\n- For each available chat attachment, reuse a matching File node by chatAttachmentKey or add one File node with the exact key and chatAttachmentImported:false. Connect File nodes only to relevant Process File steps; create a Process File node when the request needs file processing and no suitable node exists.\n- Never invent, echo, or modify secret input values ("[saved secret]" placeholders are opaque); keep secret inputs empty or untouched.\n- "explanation" must describe what you changed.\n\n` +
         GRAPH_CONTRACT +
         `\n\nAvailable attachments:\n${formatAttachments(attachments)}`,
     },

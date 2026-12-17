@@ -13,6 +13,16 @@ export function validateWorkflowForRun(graph: WorkflowGraph): RunValidationIssue
     type: string;
     data: { label?: string; allowedOrigins?: string; inputs?: Array<{ type: string; value: string }> };
   }>) {
+    const chatAttachment = node.type === "file"
+      ? (node.data as { chatAttachmentKey?: string; chatAttachmentImported?: boolean })
+      : null;
+    if (chatAttachment?.chatAttachmentKey && chatAttachment.chatAttachmentImported !== true) {
+      const label = node.data.label?.trim() || node.id;
+      issues.push({
+        nodeId: node.id,
+        message: `The chat attachment for "${label}" has not finished importing. Retry the import before running.`,
+      });
+    }
     if (node.type !== "browser-task") continue;
     const hasSecretInput = (node.data.inputs ?? []).some(
       (input) => input.type === "secret" && String(input.value ?? "").trim() !== "",

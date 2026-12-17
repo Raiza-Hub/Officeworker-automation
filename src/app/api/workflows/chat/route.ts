@@ -9,12 +9,14 @@ import {
   buildGenerationMessages,
   buildPatchMessages,
   describePatch,
+  ensureChatAttachmentsHaveFileNodes,
   extractPartialGraph,
   parseModelGraph,
   parseModelPatch,
   type AttachmentRef,
 } from "@/lib/workflow-ai";
 import { workflowGraphSchema, type WorkflowGraph } from "@/lib/workflow-graph";
+import { layoutPatchNodes, layoutWorkflowGraph } from "@/lib/workflow-layout";
 
 export const maxDuration = 120;
 
@@ -138,10 +140,11 @@ export async function POST(req: Request) {
         full = await readZaiStream(promptMessages, (_delta, acc) => {
           // Progressive graph preview for generation only.
           if (isPatch) return;
-          const preview = extractPartialGraph(acc);
-          if (preview.nodes.length === 0 && preview.edges.length === 0) return;
-          if (preview.nodes.length === lastPreviewCount) return;
-          lastPreviewCount = preview.nodes.length;
+          const partial = extractPartialGraph(acc);
+          if (partial.nodes.length === 0 && partial.edges.length === 0) return;
+          if (partial.nodes.length === lastPreviewCount) return;
+          lastPreviewCount = partial.nodes.length;
+          const preview = layoutWorkflowGraph(partial);
           writer.write({
             type: "data-graph-preview" as const,
             data: preview,
@@ -165,9 +168,13 @@ export async function POST(req: Request) {
           writeText(`I couldn't apply that change: ${applied.error}`, { isError: true });
           return;
         }
+        const graph = layoutPatchNodes(
+          currentGraph!,
+          ensureChatAttachmentsHaveFileNodes(applied.graph, attachments),
+        );
         const explanation = parsed.explanation || describePatch(currentGraph!, parsed.patch);
         writeText(explanation);
-        writer.write({ type: "data-patch" as const, data: { graph: applied.graph, explanation } } as any);
+        writer.write({ type: "data-patch" as const, data: { graph, explanation } } as any);
         return;
       }
 
@@ -179,8 +186,11 @@ export async function POST(req: Request) {
         return;
       }
 
+      const graph = layoutWorkflowGraph(
+        ensureChatAttachmentsHaveFileNodes(parsed.graph, attachments),
+      );
       writeText(parsed.explanation);
-      writer.write({ type: "data-graph" as const, data: { graph: parsed.graph, explanation: parsed.explanation } } as any);
+      writer.write({ type: "data-graph" as const, data: { graph, explanation: parsed.explanation } } as any);
     },
   });
 

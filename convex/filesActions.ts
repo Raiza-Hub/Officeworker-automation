@@ -3,7 +3,7 @@ import { internal, api } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { action } from "./_generated/server";
 import { MAX_FILE_BYTES } from "../src/lib/file-caps";
-import { deleteR2Object, presignR2, r2ConfigFromEnv } from "./r2";
+import { copyR2Object, deleteR2Object, presignR2, r2ConfigFromEnv } from "./r2";
 
 // Upload/download actions live apart from the files queries/mutations so the
 // generated api type for convex/files.ts resolves without a self-reference
@@ -62,6 +62,67 @@ export const createUpload = action({
       versionId: record.versionId,
       version: record.version,
       uploadUrl,
+    };
+  },
+});
+
+export const importChatAttachment = action({
+  args: {
+    workflowId: v.id("workflows"),
+    nodeId: v.string(),
+    chatAttachmentId: v.id("chatAttachments"),
+  },
+  returns: v.object({
+    fileId: v.id("files"),
+    nodeId: v.string(),
+    versionId: v.id("fileVersions"),
+    version: v.number(),
+  }),
+  handler: async (ctx, args): Promise<{
+    fileId: Id<"files">;
+    nodeId: string;
+    versionId: Id<"fileVersions">;
+    version: number;
+  }> => {
+    const identity = await requireIdentity(ctx);
+    const source = await ctx.runQuery(internal.chatFiles.getForWorkflowImport, {
+      id: args.chatAttachmentId,
+      workflowId: args.workflowId,
+      subject: identity.subject,
+    });
+    if (!source) throw new Error("Chat attachment not found for this workflow");
+    if (source.size <= 0 || source.size > MAX_FILE_BYTES) {
+      throw new Error("Chat attachment exceeds the 50 MB limit");
+    }
+
+    const target = await ctx.runMutation(internal.files.prepareChatAttachmentImport, {
+      subject: identity.subject,
+      workflowId: args.workflowId,
+      nodeId: args.nodeId,
+      chatAttachmentId: args.chatAttachmentId,
+      name: source.name,
+      mimeType: source.mediaType || "application/octet-stream",
+      size: source.size,
+    });
+
+    if (target.status !== "uploaded") {
+      const config = r2ConfigFromEnv(process.env);
+      await copyR2Object(config, {
+        sourceObjectKey: source.objectKey,
+        destinationObjectKey: target.objectKey,
+      });
+      await ctx.runMutation(internal.files.markChatAttachmentImportUploaded, {
+        fileId: target.fileId,
+        versionId: target.versionId,
+        chatAttachmentId: args.chatAttachmentId,
+      });
+    }
+
+    return {
+      fileId: target.fileId,
+      nodeId: target.nodeId,
+      versionId: target.versionId,
+      version: target.version,
     };
   },
 });

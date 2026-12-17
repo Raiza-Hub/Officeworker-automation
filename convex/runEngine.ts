@@ -8,6 +8,7 @@ const vResultValidator = v.union(
 );
 import { components, internal } from "./_generated/api";
 import { internalAction, internalMutation, mutation } from "./_generated/server";
+import type { MutationCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
 import { workflowGraphSchema } from "../src/lib/workflow-graph";
 import { planRunOrder, summarizeNodeForRun } from "../src/lib/run-planner";
@@ -26,6 +27,37 @@ const workflow = new WorkflowManager(components.workflow, {
 
 import { nodePlanValidator, type NodePlan } from "./nodePlan";
 import type { RunBrowserContext } from "./runs";
+
+async function assertChatAttachmentsReady(
+  ctx: MutationCtx,
+  workflowId: Id<"workflows">,
+  subject: string,
+  graph: WorkflowGraph,
+) {
+  const imports = graph.nodes.flatMap((node) => {
+    if (node.type !== "file") return [];
+    const data = node.data as { label?: string; chatAttachmentKey?: string; chatAttachmentImported?: boolean };
+    if (!data.chatAttachmentKey) return [];
+    if (data.chatAttachmentImported !== true) {
+      throw new Error(`The chat attachment for "${data.label || node.id}" has not finished importing.`);
+    }
+    return [{ node, data }];
+  });
+  const readiness = await Promise.all(imports.map(async ({ node, data }) => ({
+    node,
+    data,
+    ready: await ctx.runQuery(internal.files.hasUploadedChatAttachmentForNode, {
+      workflowId,
+      nodeId: node.id,
+      chatAttachmentId: data.chatAttachmentKey! as Id<"chatAttachments">,
+      subject,
+    }),
+  })));
+  const unavailable = readiness.find(({ ready }) => !ready);
+  if (unavailable) {
+    throw new Error(`The chat attachment for "${unavailable.data.label || unavailable.node.id}" is unavailable. Retry the import before running.`);
+  }
+}
 
 export const approvalEvent = defineEvent({
   name: "approval",
@@ -499,6 +531,7 @@ export const start = mutation({
     }
     const graph = parsed.data;
     assertRunnableWorkflow(graph as any);
+    await assertChatAttachmentsReady(ctx, args.workflowId, identity.subject, graph);
     const order = planRunOrder(graph as any);
     const now = Date.now();
     const runId: Id<"runs"> = await ctx.db.insert("runs", {
@@ -550,6 +583,7 @@ export const restartRun = mutation({
     const parsed = workflowGraphSchema.safeParse(run.graph);
     if (!parsed.success) throw new Error("Invalid workflow graph");
     assertRunnableWorkflow(parsed.data as any);
+    await assertChatAttachmentsReady(ctx, run.workflowId, identity.subject, parsed.data);
     const plan = planRunOrder(parsed.data as WorkflowGraph).map((n) => summarizeNodeForRun(n)) as NodePlan[];
 
     // Reset failed step markers so the UI shows a fresh attempt, then start a

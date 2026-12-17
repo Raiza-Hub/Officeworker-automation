@@ -82,3 +82,35 @@ export async function deleteR2Object(
     throw new Error(`R2 delete failed (${res.status})`);
   }
 }
+
+// Copy a chat upload into a File node's own object key. Keeping a distinct
+// object means deleting the workflow File node cannot remove the chat upload.
+export async function copyR2Object(
+  config: ReturnType<typeof r2ConfigFromEnv>,
+  args: { sourceObjectKey: string; destinationObjectKey: string },
+): Promise<void> {
+  const client = new AwsClient({
+    service: "s3",
+    region: "auto",
+    accessKeyId: config.accessKeyId,
+    secretAccessKey: config.secretAccessKey,
+  });
+  const url = new URL(
+    `https://${config.bucket}.${config.accountId}.${R2_TLD}/${args.destinationObjectKey}`,
+  );
+  const encodedSourceKey = args.sourceObjectKey.split("/").map(encodeURIComponent).join("/");
+  const request = new Request(url, {
+    method: "PUT",
+    headers: {
+      "x-amz-copy-source": `/${encodeURIComponent(config.bucket)}/${encodedSourceKey}`,
+      "x-amz-metadata-directive": "COPY",
+    },
+  });
+  const signed = await client.sign(request, { aws: { signQuery: false, allHeaders: true } });
+  const response = await fetch(signed);
+  const body = await response.text();
+  if (!response.ok || /<Error(?:\s|>)/i.test(body)) {
+    const detail = body.slice(0, 240);
+    throw new Error(`R2 file copy failed (${response.status})${detail ? `: ${detail}` : ""}`);
+  }
+}

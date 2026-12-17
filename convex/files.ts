@@ -124,6 +124,163 @@ export const createFileVersion = internalMutation({
   },
 });
 
+// Prepare one chat attachment as a normal File-node version. Retries reuse the
+// same file slot and pending version; an unrelated existing File-node upload
+// is never overwritten.
+export const prepareChatAttachmentImport = internalMutation({
+  args: {
+    subject: v.string(),
+    workflowId: v.id("workflows"),
+    nodeId: v.string(),
+    chatAttachmentId: v.id("chatAttachments"),
+    name: v.string(),
+    mimeType: v.string(),
+    size: v.number(),
+  },
+  returns: v.object({
+    fileId: v.id("files"),
+    nodeId: v.string(),
+    versionId: v.id("fileVersions"),
+    version: v.number(),
+    objectKey: v.string(),
+    status: v.union(v.literal("pending"), v.literal("uploaded")),
+  }),
+  handler: async (ctx, args) => {
+    if (args.size <= 0) throw new Error("Invalid file size");
+    if (args.size > MAX_FILE_BYTES) throw new Error("File exceeds the 50 MB limit");
+    const workflow = await ctx.db.get(args.workflowId);
+    if (!workflow || workflow.ownerSubject !== args.subject) {
+      throw new Error("Workflow not found");
+    }
+
+    const previouslyImported = await ctx.db
+      .query("files")
+      .withIndex("by_workflow_chat_attachment", (q) =>
+        q.eq("workflowId", args.workflowId).eq("sourceChatAttachmentId", args.chatAttachmentId),
+      )
+      .unique();
+    const nodeId = previouslyImported?.nodeId ?? args.nodeId;
+    const existing = await ctx.db
+      .query("files")
+      .withIndex("by_workflow_node", (q) =>
+        q.eq("workflowId", args.workflowId).eq("nodeId", nodeId),
+      )
+      .unique();
+
+    if (existing && existing.sourceChatAttachmentId !== args.chatAttachmentId) {
+      throw new Error("This File node already has a different attachment. Choose an empty File node.");
+    }
+
+    if (existing) {
+      const importedVersion = await ctx.db
+        .query("fileVersions")
+        .withIndex("by_file_chat_attachment", (q) =>
+          q.eq("fileId", existing._id).eq("sourceChatAttachmentId", args.chatAttachmentId),
+        )
+        .first();
+      if (importedVersion) {
+        return {
+          fileId: existing._id,
+          nodeId,
+          versionId: importedVersion._id,
+          version: importedVersion.version,
+          objectKey: importedVersion.objectKey,
+          status: importedVersion.status,
+        };
+      }
+    }
+
+    const now = Date.now();
+    const fileId = existing?._id ?? await ctx.db.insert("files", {
+      ownerSubject: args.subject,
+      workflowId: args.workflowId,
+      nodeId,
+      name: args.name,
+      sourceChatAttachmentId: args.chatAttachmentId,
+      latestVersion: 0,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const version = (existing?.latestVersion ?? 0) + 1;
+    const objectKey = r2ObjectKey({
+      ownerSubject: args.subject,
+      workflowId: String(args.workflowId),
+      nodeId: nodeId.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 120) || "file-node",
+      fileId,
+      version,
+      name: args.name,
+    });
+    const versionId = await ctx.db.insert("fileVersions", {
+      fileId,
+      version,
+      objectKey,
+      size: args.size,
+      mimeType: args.mimeType,
+      sourceChatAttachmentId: args.chatAttachmentId,
+      status: "pending",
+      createdAt: now,
+    });
+    await ctx.db.patch(fileId, { latestVersion: version, updatedAt: now });
+
+    return { fileId, nodeId, versionId, version, objectKey, status: "pending" as const };
+  },
+});
+
+export const markChatAttachmentImportUploaded = internalMutation({
+  args: {
+    fileId: v.id("files"),
+    versionId: v.id("fileVersions"),
+    chatAttachmentId: v.id("chatAttachments"),
+  },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const version = await ctx.db.get(args.versionId);
+    if (
+      !version ||
+      version.fileId !== args.fileId ||
+      version.sourceChatAttachmentId !== args.chatAttachmentId
+    ) {
+      throw new Error("Imported file version was not found");
+    }
+    if (version.status !== "uploaded") {
+      await ctx.db.patch(version._id, { status: "uploaded" });
+    }
+    return null;
+  },
+});
+
+export const hasUploadedChatAttachmentForNode = internalQuery({
+  args: {
+    workflowId: v.id("workflows"),
+    nodeId: v.string(),
+    chatAttachmentId: v.id("chatAttachments"),
+    subject: v.string(),
+  },
+  returns: v.boolean(),
+  handler: async (ctx, args) => {
+    const file = await ctx.db
+      .query("files")
+      .withIndex("by_workflow_node", (q) =>
+        q.eq("workflowId", args.workflowId).eq("nodeId", args.nodeId),
+      )
+      .unique();
+    if (
+      !file ||
+      file.ownerSubject !== args.subject ||
+      file.sourceChatAttachmentId !== args.chatAttachmentId
+    ) {
+      return false;
+    }
+    const importedVersion = await ctx.db
+      .query("fileVersions")
+      .withIndex("by_file_chat_attachment", (q) =>
+        q.eq("fileId", file._id).eq("sourceChatAttachmentId", args.chatAttachmentId),
+      )
+      .first();
+    return importedVersion?.status === "uploaded";
+  },
+});
+
 // Owner marks a version uploaded after the browser finished the PUT.
 export const completeUpload = mutation({
   args: { versionId: v.id("fileVersions") },

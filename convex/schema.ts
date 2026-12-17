@@ -41,12 +41,14 @@ export default defineSchema({
     workflowId: v.id("workflows"),
     nodeId: v.string(),
     name: v.string(),
+    sourceChatAttachmentId: v.optional(v.id("chatAttachments")),
     latestVersion: v.number(),
     createdAt: v.number(),
     updatedAt: v.number(),
   })
     .index("by_owner", ["ownerSubject"])
-    .index("by_workflow_node", ["workflowId", "nodeId"]),
+    .index("by_workflow_node", ["workflowId", "nodeId"])
+    .index("by_workflow_chat_attachment", ["workflowId", "sourceChatAttachmentId"]),
 
   // Append-only version rows. Each version is its own R2 object; derived or
   // replacement copies link back to the version they came from.
@@ -57,11 +59,14 @@ export default defineSchema({
     size: v.number(),
     mimeType: v.string(),
     derivedFrom: v.optional(v.id("fileVersions")),
+    sourceChatAttachmentId: v.optional(v.id("chatAttachments")),
     // Full lineage for multi-input processing (e.g. Process File outputs).
     sourceVersionIds: v.optional(v.array(v.id("fileVersions"))),
     status: v.union(v.literal("pending"), v.literal("uploaded")),
     createdAt: v.number(),
-  }).index("by_file_version", ["fileId", "version"]),
+  })
+    .index("by_file_version", ["fileId", "version"])
+    .index("by_file_chat_attachment", ["fileId", "sourceChatAttachmentId"]),
 
   workflowChatMessages: defineTable({
     ownerSubject: v.string(),

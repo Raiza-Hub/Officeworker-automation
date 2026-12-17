@@ -1,5 +1,5 @@
 import { v } from "convex/values";
-import { internalMutation, query } from "./_generated/server";
+import { internalMutation, internalQuery, query } from "./_generated/server";
 import { action } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
@@ -49,6 +49,25 @@ export const getForOwner = query({
     const row = await ctx.db.get(args.id);
     if (!row || row.ownerSubject !== identity.subject) return null;
     return { _id: row._id, name: row.name, mediaType: row.mediaType, size: row.size, objectKey: row.objectKey };
+  },
+});
+
+// Internal owner/workflow checked source metadata used to promote a chat
+// attachment into a workflow File node.
+export const getForWorkflowImport = internalQuery({
+  args: {
+    id: v.id("chatAttachments"),
+    workflowId: workflowIdArg,
+    subject: v.string(),
+  },
+  returns: v.union(
+    v.object({ name: v.string(), mediaType: v.string(), size: v.number(), objectKey: v.string() }),
+    v.null(),
+  ),
+  handler: async (ctx, args) => {
+    const row = await ctx.db.get(args.id);
+    if (!row || row.ownerSubject !== args.subject || row.workflowId !== args.workflowId) return null;
+    return { name: row.name, mediaType: row.mediaType, size: row.size, objectKey: row.objectKey };
   },
 });
 
