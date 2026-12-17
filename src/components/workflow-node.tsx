@@ -1,7 +1,7 @@
 "use client";
 
 import { useQuery } from "convex/react";
-import { Clock3, MoreVertical, Paperclip, Play, Radio, type LucideIcon } from "lucide-react";
+import { Check, Clock3, MoreVertical, Paperclip, Play, Radio, X, type LucideIcon } from "lucide-react";
 import { Handle, Position, type NodeProps } from "@xyflow/react";
 import { api } from "@convex/_generated/api";
 import type { Id } from "@convex/_generated/dataModel";
@@ -16,6 +16,10 @@ type NodeDataWithPreview = WorkflowNodeData & {
   goal?: string;
   allowedOrigins?: string;
   triggerKind?: string;
+  chatAttachmentKey?: string;
+  chatAttachmentImported?: boolean;
+  chatAttachmentImportStatus?: "pending" | "failed";
+  chatAttachmentImportError?: string;
   runStatus?: string;
   workflowId?: string;
 };
@@ -81,7 +85,11 @@ function FieldChips({ fields }: { fields: WorkflowNodeData["inputs"] }) {
   );
 }
 
-function FileNodeCardFile({ workflowId, nodeId }: { workflowId: string; nodeId: string }) {
+function FileNodeCardFile({ workflowId, nodeId, data }: {
+  workflowId: string;
+  nodeId: string;
+  data: NodeDataWithPreview;
+}) {
   const fileRecord = useQuery(api.files.listForNode, {
     workflowId: workflowId as Id<"workflows">,
     nodeId,
@@ -98,10 +106,19 @@ function FileNodeCardFile({ workflowId, nodeId }: { workflowId: string; nodeId: 
   }
 
   if (fileRecord === null) {
+    const chatFileState = data.chatAttachmentKey
+      ? data.chatAttachmentImported
+        ? "Imported chat file is missing · open node to retry"
+        : data.chatAttachmentImportStatus === "failed"
+          ? "File import failed · open node to retry"
+          : data.chatAttachmentImportStatus === "pending"
+            ? "Adding file from chat…"
+            : "Chat file ready to import"
+      : "No file attached yet";
     return (
       <div className="flex min-h-9 items-center gap-2 rounded-sm border border-white/10 bg-white/5 px-2.5 py-2 text-xs text-slate-300">
         <Paperclip className="size-3.5 shrink-0" />
-        <span>No file attached yet</span>
+        <span>{chatFileState}</span>
       </div>
     );
   }
@@ -159,7 +176,7 @@ function NodePreview({
   data: NodeDataWithPreview;
   nodeId: string;
 }) {
-  const fields = data.inputs;
+  const fields = data.inputs ?? [];
   const origins = data.allowedOrigins
     ?.split(",")
     .map((origin) => origin.trim())
@@ -183,7 +200,7 @@ function NodePreview({
 
   if (type === "file") {
     if (data.workflowId) {
-      return <FileNodeCardFile workflowId={data.workflowId} nodeId={nodeId} />;
+      return <FileNodeCardFile workflowId={data.workflowId} nodeId={nodeId} data={data} />;
     }
     return (
       <div className="flex min-h-9 items-center gap-2 rounded-sm border border-white/10 bg-white/5 px-2.5 py-2 text-xs text-slate-300">
@@ -217,11 +234,35 @@ function NodePreview({
           {goal}
         </p>
       </div>
-      {fields.length > 0 ? <FieldChips fields={fields} /> : null}
+      {type === "browser-task" && fields.length > 0 ? <FieldChips fields={fields} /> : null}
       {type === "condition" ? (
-        <div className="flex gap-1.5 text-[9px] font-semibold uppercase tracking-[0.06em]">
-          <span className="rounded-[3px] bg-emerald-400/10 px-1.5 py-0.5 text-emerald-300">True</span>
-          <span className="rounded-[3px] bg-rose-400/10 px-1.5 py-0.5 text-rose-300">False</span>
+        <div className="space-y-1.5 pt-0.5">
+          <div className="relative flex items-center justify-between rounded-sm border border-emerald-500/20 bg-emerald-500/[0.06] px-2.5 py-1.5">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-emerald-300">
+              <Check className="size-3 shrink-0" />
+              True
+            </span>
+            <span className="text-[10px] text-emerald-300/70">Then</span>
+            <Handle
+              type="source"
+              id="true"
+              position={Position.Right}
+              className={cn(handleClass, "!-right-3 !bg-emerald-400")}
+            />
+          </div>
+          <div className="relative flex items-center justify-between rounded-sm border border-rose-500/20 bg-rose-500/[0.06] px-2.5 py-1.5">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-rose-300">
+              <X className="size-3 shrink-0" />
+              False
+            </span>
+            <span className="text-[10px] text-rose-300/70">Else</span>
+            <Handle
+              type="source"
+              id="false"
+              position={Position.Right}
+              className={cn(handleClass, "!-right-3 !bg-rose-400")}
+            />
+          </div>
         </div>
       ) : type === "loop" ? (
         <div className="flex gap-1.5 text-[9px] font-semibold uppercase tracking-[0.06em]">
@@ -238,7 +279,9 @@ export function WorkflowNodeCard({ id, type, data, selected }: NodeProps) {
   const nodeData = data as NodeDataWithPreview;
   const runStatus = typeof nodeData.runStatus === "string" ? nodeData.runStatus : undefined;
   const status = runStatus ? statusStyles[runStatus] : undefined;
-  const inputCount = nodeData.inputs.length;
+  const inputCount = (nodeType === "input" || nodeType === "browser-task")
+    ? (nodeData.inputs?.length ?? 0)
+    : 0;
 
   return (
     <div
@@ -284,14 +327,7 @@ export function WorkflowNodeCard({ id, type, data, selected }: NodeProps) {
         {inputCount > 0 ? <span>{inputCount} {inputCount === 1 ? "field" : "fields"}</span> : null}
       </div>
 
-      {nodeType === "condition" ? (
-        <>
-          <Handle type="source" id="true" position={Position.Right} style={{ top: "38%" }} className={cn(handleClass, "!bg-emerald-500")} />
-          <Handle type="source" id="false" position={Position.Right} style={{ top: "68%" }} className={cn(handleClass, "!bg-rose-500")} />
-          <div className="pointer-events-none absolute right-3 top-[34%] text-[9px] font-semibold uppercase tracking-[0.06em] text-emerald-300">true</div>
-          <div className="pointer-events-none absolute right-3 top-[64%] text-[9px] font-semibold uppercase tracking-[0.06em] text-rose-300">false</div>
-        </>
-      ) : nodeType === "loop" ? (
+      {nodeType === "condition" ? null : nodeType === "loop" ? (
         <>
           <Handle type="source" id="body" position={Position.Right} style={{ top: "38%" }} className={cn(handleClass, "!bg-blue-500")} />
           <Handle type="source" id="done" position={Position.Right} style={{ top: "68%" }} className={cn(handleClass, "!bg-slate-400")} />

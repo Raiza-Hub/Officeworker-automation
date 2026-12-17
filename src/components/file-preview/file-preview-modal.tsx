@@ -1,7 +1,7 @@
 "use client";
 
 import { useAction, useMutation, useQuery } from "convex/react";
-import { Download, LoaderCircle } from "lucide-react";
+import { AlertCircle, ChevronDown, Download, FileQuestion, LoaderCircle } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { api } from "@convex/_generated/api";
 import type { Id } from "@convex/_generated/dataModel";
@@ -162,49 +162,67 @@ export function FilePreviewModal({
     [],
   );
 
-  const meta = (() => {
-    if (savedVersion !== null) return ` · saved as v${savedVersion} (latest)`;
-    if (viewingVersion) {
-      return ` · v${viewingVersion.version}`;
-    }
-    return "";
-  })();
-
   return (
     <div
-      className="fixed inset-0 z-50 flex flex-col bg-white text-[#202124]"
+      className="fixed inset-0 z-50 flex flex-col bg-[#0f0f12] text-foreground"
       role="dialog"
       aria-modal="true"
       aria-label={`Preview ${file.name}`}
     >
       <FilePreviewToolbar
         filename={file.name}
-        details={`${kind === "unsupported" ? "Preview not supported" : kind.toUpperCase()}${meta}`}
+        mimeType={file.mimeType}
+        badge={
+          savedVersion !== null || viewingVersion ? (
+            <div className="hidden items-center gap-1.5 sm:flex">
+              {savedVersion !== null ? (
+                <span className="inline-flex items-center gap-1 rounded bg-emerald-400/10 px-1.5 py-0.5 text-[10.5px] font-medium leading-none text-emerald-300">
+                  <span aria-hidden="true" className="size-1.5 rounded-full bg-emerald-400" />
+                  Saved v{savedVersion}
+                </span>
+              ) : viewingVersion ? (
+                <span className="font-mono text-[11px] tabular-nums text-[#8e8e98]">
+                  v{viewingVersion.version}
+                </span>
+              ) : null}
+            </div>
+          ) : null
+        }
         onClose={onClose}
       >
         {versions && versions.length > 1 && latestUploaded ? (
-          <select
-            className="max-w-36 rounded-full border border-[#dadce0] bg-white px-2.5 py-1 text-xs text-[#3c4043] outline-none transition-colors hover:bg-[#f8f9fa] focus-visible:ring-2 focus-visible:ring-primary/50"
-            value={activeVersionId ?? latestUploaded.versionId}
-            onChange={(e) => setActiveVersionId((e.target.value || null) as Id<"fileVersions"> | null)}
-            aria-label="File version"
-          >
-            {[...versions].reverse().map((v) => (
-              <option key={v.versionId} value={v.versionId} disabled={v.status !== "uploaded"}>
-                v{v.version}
-                {v.versionId === latestUploaded.versionId ? " · Latest" : ""}
-                {v.status !== "uploaded" ? " · uploading" : ""}
-              </option>
-            ))}
-          </select>
+          <div className="relative flex items-center">
+            <select
+              className="h-7 max-w-40 appearance-none rounded-md border border-white/[0.1] bg-[#1c1c21] pl-2.5 pr-7 font-mono text-[11px] tabular-nums text-foreground/90 outline-none transition-[border-color,background-color] duration-100 hover:border-white/[0.18] hover:bg-[#232329] focus-visible:ring-2 focus-visible:ring-[#155EEF]/50"
+              value={activeVersionId ?? latestUploaded.versionId}
+              onChange={(e) => setActiveVersionId((e.target.value || null) as Id<"fileVersions"> | null)}
+              aria-label="File version"
+            >
+              {[...versions].reverse().map((v) => (
+                <option key={v.versionId} value={v.versionId} disabled={v.status !== "uploaded"}>
+                  v{v.version}
+                  {v.versionId === latestUploaded.versionId ? " (Latest)" : ""}
+                  {v.status !== "uploaded" ? " — Uploading" : ""}
+                </option>
+              ))}
+            </select>
+            <ChevronDown
+              aria-hidden="true"
+              className="pointer-events-none absolute right-2 size-3 text-[#8e8e98]"
+              strokeWidth={1.75}
+            />
+          </div>
         ) : null}
         {editableKind && !editable && viewingVersion ? (
-          <span className="hidden text-[11px] text-[#70757a] sm:inline" title="Switch to the latest version to edit">
+          <span
+            className="hidden rounded-md border border-amber-400/20 bg-amber-400/[0.08] px-2 py-1 text-[11px] font-medium leading-none text-amber-300/90 sm:inline-flex"
+            title="Switch to the latest version to edit"
+          >
             View only
           </span>
         ) : null}
         {saveError || downloadError ? (
-          <span className="max-w-40 truncate text-[11px] text-destructive" role="status">
+          <span className="max-w-44 truncate text-[11px] text-red-400" role="status">
             {saveError ?? downloadError}
           </span>
         ) : null}
@@ -215,7 +233,7 @@ export function FilePreviewModal({
             disabled={saving || !saveApi}
             aria-label="Save new version"
             title={saveApi ? "Save as new version" : "Loading editor…"}
-            className="inline-flex h-6 shrink-0 items-center rounded-full bg-primary px-2.5 text-[11px] font-medium leading-none text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 disabled:cursor-not-allowed disabled:opacity-50"
+            className="inline-flex h-7 shrink-0 items-center rounded-md bg-[#155EEF] px-2.5 text-[11.5px] font-medium leading-none text-white transition-[background-color,transform] duration-100 hover:bg-[#1e68ff] active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#4F86FF]/60 disabled:cursor-not-allowed disabled:opacity-45"
           >
             {saving ? "Saving…" : "Save"}
           </button>
@@ -226,31 +244,64 @@ export function FilePreviewModal({
           title="Download"
           disabled={downloading}
           onClick={() => void onDownload()}
-          className="inline-flex size-7 items-center justify-center rounded-full text-[#5f6368] transition-colors hover:bg-[#f1f3f4] hover:text-[#202124] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 disabled:cursor-not-allowed disabled:opacity-40"
+          className="inline-flex size-7 items-center justify-center rounded-full text-[#8e8e98] transition-[background-color,color,transform] duration-100 hover:bg-white/[0.06] hover:text-foreground active:scale-[0.95] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#155EEF]/50 disabled:cursor-not-allowed disabled:opacity-40"
         >
           {downloading ? (
-            <LoaderCircle aria-hidden="true" className="size-3.5 shrink-0 animate-spin" />
+            <LoaderCircle aria-hidden="true" className="h-4 w-4 shrink-0 animate-spin" />
           ) : (
-            <Download aria-hidden="true" className="size-3.5 shrink-0" />
+            <Download aria-hidden="true" className="h-4 w-4 shrink-0" strokeWidth={1.75} />
           )}
         </button>
       </FilePreviewToolbar>
-      <div className="min-h-0 flex-1 bg-white">
+
+      <div className="min-h-0 flex-1 bg-[#0f0f12]">
         {loadError ? (
-          <div className="flex h-full items-center justify-center px-6 text-center text-sm text-muted-foreground">
-            {loadError}
+          <div className="flex h-full items-center justify-center p-6">
+            <div className="flex max-w-sm flex-col items-center gap-2.5 rounded-xl border border-white/[0.08] bg-[#18181b] px-6 py-5 text-center">
+              <span className="flex size-9 items-center justify-center rounded-lg border border-red-400/20 bg-red-500/10 text-red-400">
+                <AlertCircle aria-hidden="true" className="size-4" strokeWidth={1.75} />
+              </span>
+              <p className="text-[13px] font-medium text-foreground">Unable to open preview</p>
+              <p className="text-[12px] text-[#8e8e98]">{loadError}</p>
+            </div>
           </div>
         ) : kind === "unsupported" ? (
-          <div className="flex h-full items-center justify-center px-6 text-center text-sm text-muted-foreground">
-            This file type cannot be previewed in-app. Use download instead.
+          <div className="flex h-full items-center justify-center p-6">
+            <div className="flex max-w-sm flex-col items-center gap-3 rounded-xl border border-white/[0.08] bg-[#18181b] px-6 py-5 text-center">
+              <span className="flex size-9 items-center justify-center rounded-lg border border-white/[0.08] bg-[#232329] text-[#8e8e98]">
+                <FileQuestion aria-hidden="true" className="size-4" strokeWidth={1.75} />
+              </span>
+              <div className="flex flex-col gap-1">
+                <p className="text-[13px] font-medium text-foreground">Preview not available</p>
+                <p className="text-[12px] text-[#8e8e98]">
+                  This file type cannot be rendered in-app. Download it to open locally.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={downloading}
+                onClick={() => void onDownload()}
+                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-white/[0.1] bg-[#232329] px-3 text-[12px] font-medium text-foreground transition-colors hover:border-white/[0.18] hover:bg-[#2a2a32] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#155EEF]/50 disabled:opacity-50"
+              >
+                <Download aria-hidden="true" className="size-3.5" strokeWidth={1.75} />
+                <span>{downloading ? "Downloading…" : "Download file"}</span>
+              </button>
+            </div>
           </div>
         ) : !url ? (
-          <div className="flex h-full items-center justify-center text-sm text-muted-foreground">Loading…</div>
+          <div className="flex h-full flex-col items-center justify-center gap-2.5 text-[#8e8e98]">
+            <LoaderCircle aria-hidden="true" className="size-5 animate-spin text-[#4F86FF] motion-reduce:animate-none" />
+            <span className="text-[12px]">Loading preview…</span>
+          </div>
         ) : kind === "image" ? (
           // Images render view-only.
-          <div className="flex h-full items-center justify-center overflow-auto p-4">
+          <div className="flex h-full items-center justify-center overflow-auto bg-[#0f0f12] p-6">
             {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src={url} alt={file.name} className="max-h-full max-w-full object-contain" />
+            <img
+              src={url}
+              alt={file.name}
+              className="max-h-full max-w-full rounded-md border border-white/[0.07] object-contain shadow-2xl"
+            />
           </div>
         ) : kind === "pdf" && bytes ? (
           <PdfPanel key={requestKey} url={url} bytes={bytes} editable={editable} onLoaded={onLoaded} onRegisterSave={onRegisterSave} />
@@ -259,7 +310,10 @@ export function FilePreviewModal({
         ) : kind === "docx" ? (
           <DocxPanel key={requestKey} src={url} editable={editable} onLoaded={onLoaded} onRegisterSave={onRegisterSave} />
         ) : (
-          <div className="flex h-full items-center justify-center text-sm text-muted-foreground">Loading…</div>
+          <div className="flex h-full flex-col items-center justify-center gap-2.5 text-[#8e8e98]">
+            <LoaderCircle aria-hidden="true" className="size-5 animate-spin text-[#4F86FF] motion-reduce:animate-none" />
+            <span className="text-[12px]">Loading preview…</span>
+          </div>
         )}
       </div>
     </div>

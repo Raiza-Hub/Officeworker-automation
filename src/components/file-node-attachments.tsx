@@ -201,7 +201,7 @@ export function FileAttachmentsTable({
               <FileTypeIcon fileName={fileName} mimeType={latest.mimeType} size={32} />
             </span>
             <span className="min-w-0 flex-1">
-              <span className="line-clamp-2 block break-words text-[12px] font-medium leading-snug text-foreground">
+              <span className="block truncate text-[12px] font-medium leading-snug text-foreground">
                 {fileName}
               </span>
               <span className="mt-1.5 flex items-center gap-2">
@@ -343,10 +343,20 @@ export function FileAttachmentsTable({
 export function FileNodeAttachments({
   workflowId,
   nodeId,
+  chatAttachmentKey,
+  chatAttachmentImported,
+  importStatus,
+  importError,
+  onRetryChatImport,
   onPreview,
 }: {
   workflowId: string;
   nodeId: string;
+  chatAttachmentKey?: string;
+  chatAttachmentImported?: boolean;
+  importStatus?: "pending" | "failed";
+  importError?: string;
+  onRetryChatImport?: (nodeId: string, chatAttachmentKey: string) => void;
   onPreview?: (file: PreviewTarget) => void;
 }) {
   const fileRecord = useQuery(api.files.listForNode, {
@@ -417,6 +427,33 @@ export function FileNodeAttachments({
 
   return (
     <div className="flex flex-col gap-2.5">
+      {chatAttachmentKey && (chatAttachmentImported !== true || fileRecord === null) ? (
+        <div className="flex flex-col gap-2 rounded-lg border border-white/[0.08] bg-white/[0.025] px-3 py-2.5">
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <p className="text-xs font-medium text-foreground">
+                {importStatus === "pending"
+                  ? "Adding file from chat…"
+                  : chatAttachmentImported
+                    ? "This file is missing from its File node."
+                    : "This chat file still needs to be added here."}
+              </p>
+              {importError ? (
+                <p className="mt-1 text-[11px] text-red-300" role="status">{importError}</p>
+              ) : null}
+            </div>
+            {importStatus !== "pending" && onRetryChatImport ? (
+              <button
+                type="button"
+                onClick={() => onRetryChatImport(nodeId, chatAttachmentKey)}
+                className="shrink-0 rounded-md border border-white/[0.1] bg-white/[0.04] px-2.5 py-1.5 text-[11px] font-medium text-foreground transition-colors hover:bg-white/[0.08] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+              >
+                {chatAttachmentImported ? "Import again" : importStatus === "failed" ? "Retry import" : "Import file"}
+              </button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
       <input
         ref={inputRef}
         type="file"
