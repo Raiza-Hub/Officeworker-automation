@@ -218,7 +218,8 @@ export function AiChatbotShell({
       if (
         panelRef.current &&
         !panelRef.current.contains(target) &&
-        !target.closest("[data-ai-chatbot-fab]")
+        !target.closest("[data-ai-chatbot-fab]") &&
+        !target.closest("[data-ai-chatbot-trigger]")
       ) {
         setActionsOpen(false);
         onClose();
@@ -267,7 +268,10 @@ export function AiChatbotShell({
           aria-label="Close AI assistant"
           onClick={onClose}
           style={{ opacity: clamped }}
-          className="fixed inset-0 z-[80] cursor-default bg-black/30 backdrop-blur-[2px]"
+          className={cn(
+            "fixed inset-0 z-[80] cursor-default bg-black/30 backdrop-blur-[2px]",
+            !open && "pointer-events-none",
+          )}
         />
       ) : null}
 
@@ -287,6 +291,7 @@ export function AiChatbotShell({
         className={cn(
           "apple-chat-surface fixed bottom-20 right-6 z-[81] flex h-[min(540px,calc(100svh-104px))] w-[min(352px,calc(100vw-32px))] flex-col overflow-hidden rounded-[18px] border border-white/[0.10] bg-[#141414] text-zinc-100 shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_24px_80px_rgba(0,0,0,0.62)]",
           "max-sm:inset-x-3 max-sm:bottom-20 max-sm:right-3 max-sm:w-auto",
+          !open && "pointer-events-none",
           isDragging && "select-none",
         )}
       >

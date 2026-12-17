@@ -22,7 +22,7 @@ import {
   type OnSelectionChangeParams,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { AlignLeft, Braces, Camera, ChevronDown, ChevronUp, Hash, KeyRound, Maximize, Menu, Play, Plus, ScrollText, Search, SlidersHorizontal, Sparkles, Tag, Trash2, Upload, X, ZoomIn, ZoomOut } from "lucide-react";
+import { AlignLeft, Braces, Camera, ChevronDown, ChevronUp, Hash, KeyRound, Maximize, Menu, Play, Plus, ScrollText, Search, SlidersHorizontal, Sparkles, Tag, Trash2, X, ZoomIn, ZoomOut } from "lucide-react";
 import { WorkflowChatPanel } from "@/components/ai-chat/workflow-chat-panel";
 import { Button } from "@/components/ui/button";
 import { UserProfileMenu } from "@/components/user-profile-menu";
@@ -57,6 +57,7 @@ import { resolveDraftGraph } from "@/lib/workflow-draft";
 import { authClient } from "@/lib/auth-client";
 
 type RFNode = Node<WorkflowNodeData, WorkflowNodeType>;
+type ChatAttachmentImportState = { status: "pending" | "failed"; error?: string };
 
 const nodeTypes = Object.fromEntries(
   workflowNodeTypes.map((type) => [type, WorkflowNodeCard]),
@@ -109,7 +110,6 @@ const inputTypeOptions: Array<{ type: CustomInputType; label: string; icon: type
   { type: "text", label: "Text", icon: AlignLeft },
   { type: "number", label: "Number", icon: Hash },
   { type: "secret", label: "Secret", icon: KeyRound },
-  { type: "file", label: "File", icon: Upload },
 ];
 
 const fieldClass =
@@ -164,7 +164,7 @@ export function WorkflowEditor({ workflowId }: { workflowId?: string }) {
 
 function WorkflowEditorInner({ workflowId }: { workflowId?: string }) {
   const router = useRouter();
-  const { getViewport, setViewport } = useReactFlow<RFNode, Edge>();
+  const { getViewport, setViewport, fitView } = useReactFlow<RFNode, Edge>();
   const routeId = workflowId as Id<"workflows"> | undefined;
 
   const syncMe = useMutation(api.me.syncMe);
@@ -174,6 +174,7 @@ function WorkflowEditorInner({ workflowId }: { workflowId?: string }) {
   const rename = useMutation(api.workflows.rename);
   const createWorkflow = useMutation(api.workflows.create);
   const startRun = useMutation(api.runEngine.start);
+  const importChatAttachment = useAction(api.filesActions.importChatAttachment);
 
   // Draft mode (`/`) edits the persisted draft slot. Saved mode
   // (`/workflows/<id>`) edits a transient slice so it never clobbers the draft.
@@ -230,6 +231,8 @@ function WorkflowEditorInner({ workflowId }: { workflowId?: string }) {
   const [saveState, setSaveState] = useState<"idle" | "saved" | "error">("idle");
   const [saveError, setSaveError] = useState<string | null>(null);
   const [chatOpen, setChatOpen] = useState(false);
+  const [aiBusy, setAiBusy] = useState(false);
+  const [chatAttachmentImportStates, setChatAttachmentImportStates] = useState<Record<string, ChatAttachmentImportState>>({});
 
   const [nodeLibraryOpen, setNodeLibraryOpen] = useState(() => readNodeLibraryOpen());
   const nodeLibraryPanelRef = useRef<HTMLDivElement>(null);
@@ -298,6 +301,93 @@ function WorkflowEditorInner({ workflowId }: { workflowId?: string }) {
     [nodes, selectedNodeId],
   );
 
+  const importChatAttachmentForNode = useCallback(async (nodeId: string, chatAttachmentKey: string) => {
+    if (!effectiveId) {
+      setChatAttachmentImportStates((current) => ({
+        ...current,
+        [nodeId]: { status: "failed", error: "Save the workflow before importing this chat attachment." },
+      }));
+      return;
+    }
+
+    setChatAttachmentImportStates((current) => ({
+      ...current,
+      [nodeId]: { status: "pending" },
+    }));
+    try {
+      const imported = await importChatAttachment({
+        workflowId: effectiveId,
+        nodeId,
+        chatAttachmentId: chatAttachmentKey as Id<"chatAttachments">,
+      });
+
+      const currentNodes = readNodes();
+      const requestedNode = currentNodes.find((node) => node.id === nodeId);
+      const resolvedNode = currentNodes.find((node) => node.id === imported.nodeId);
+      if (!requestedNode && !resolvedNode) {
+        throw new Error("The File node was removed before its attachment finished importing.");
+      }
+      if (resolvedNode && resolvedNode.type !== "file") {
+        throw new Error("The imported attachment belongs to a different node type.");
+      }
+
+      const resolvedId = imported.nodeId;
+      const withImportedData = (node: RFNode): RFNode => ({
+        ...node,
+        id: resolvedId,
+        data: {
+          ...node.data,
+          chatAttachmentKey,
+          chatAttachmentImported: true,
+        } as WorkflowNodeData,
+      });
+      let nextNodes: RFNode[];
+      if (resolvedNode) {
+        nextNodes = currentNodes
+          .filter((node) => node.id === resolvedId || node.id !== nodeId)
+          .map((node) => node.id === resolvedId ? withImportedData(node) : node);
+      } else if (requestedNode) {
+        nextNodes = currentNodes.filter((node) => node.id !== nodeId);
+        nextNodes = [...nextNodes, withImportedData(requestedNode)];
+      } else {
+        nextNodes = currentNodes;
+      }
+      setNodes(nextNodes);
+
+      if (resolvedId !== nodeId) {
+        const rewritten = readEdges().map((edge) => ({
+          ...edge,
+          source: edge.source === nodeId ? resolvedId : edge.source,
+          target: edge.target === nodeId ? resolvedId : edge.target,
+        })).filter((edge) => edge.source !== edge.target);
+        const seen = new Set<string>();
+        setEdges(rewritten.filter((edge) => {
+          const key = `${edge.source}|${edge.target}|${edge.sourceHandle ?? ""}|${edge.targetHandle ?? ""}`;
+          if (seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        }));
+      }
+
+      setChatAttachmentImportStates((current) => {
+        const next = { ...current };
+        delete next[nodeId];
+        delete next[resolvedId];
+        return next;
+      });
+      setSaveState("idle");
+      setSaveError(null);
+    } catch (error) {
+      setChatAttachmentImportStates((current) => ({
+        ...current,
+        [nodeId]: {
+          status: "failed",
+          error: error instanceof Error ? error.message : "Could not import the chat attachment.",
+        },
+      }));
+    }
+  }, [effectiveId, importChatAttachment, readNodes, readEdges, setNodes, setEdges]);
+
   const displayNodes = useMemo(() => {
     const byNode = steps ? new Map(steps.map((s) => [s.nodeId, s.status])) : null;
     return nodes.map((node) => {
@@ -313,10 +403,16 @@ function WorkflowEditorInner({ workflowId }: { workflowId?: string }) {
           ...node.data,
           ...(status ? { runStatus: status } : {}),
           ...(effectiveId ? { workflowId: effectiveId } : {}),
+          ...(chatAttachmentImportStates[node.id]
+            ? {
+                chatAttachmentImportStatus: chatAttachmentImportStates[node.id].status,
+                chatAttachmentImportError: chatAttachmentImportStates[node.id].error,
+              }
+            : {}),
         },
       };
     });
-  }, [nodes, steps, effectiveId]);
+  }, [nodes, steps, effectiveId, chatAttachmentImportStates]);
 
   const onNodesChange: OnNodesChange<RFNode> = useCallback((changes) => {
     setNodes((changes as unknown as { applyTo: (n: RFNode[]) => RFNode[] }).applyTo(readNodes()));
@@ -499,12 +595,114 @@ function WorkflowEditorInner({ workflowId }: { workflowId?: string }) {
     } as WorkflowGraph;
   }, [nodes, edges]);
 
-  const applyGraphToCanvas = useCallback((graph: { nodes: Array<{ id: string; type: WorkflowNodeType; position: { x: number; y: number }; data: WorkflowNodeData }>; edges: Array<{ id: string; source: string; target: string; sourceHandle?: string; targetHandle?: string }> }) => {
-    setNodes(toFlowNodes(graph.nodes));
-    setEdges(toFlowEdges(graph.edges));
+  const revealTimerRef = useRef<number | null>(null);
+  const pendingGraphRef = useRef<WorkflowGraph | null>(null);
+  const stopNodeReveal = useCallback(() => {
+    if (revealTimerRef.current !== null) {
+      window.clearInterval(revealTimerRef.current);
+      revealTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => stopNodeReveal, [stopNodeReveal]);
+
+  const applyGraphToCanvas = useCallback((graph: WorkflowGraph, options: { final: boolean }) => {
+    const currentById = new Map(readNodes().map((node) => [node.id, node]));
+    const nextGraph: WorkflowGraph = options.final
+      ? {
+          ...graph,
+          nodes: graph.nodes.map((node) => {
+            if (node.type !== "file") return node;
+            const data = node.data as WorkflowNodeData & { chatAttachmentKey?: string; chatAttachmentImported?: boolean };
+            if (!data.chatAttachmentKey) return node;
+            const current = currentById.get(node.id);
+            const currentData = current?.data as (WorkflowNodeData & { chatAttachmentKey?: string; chatAttachmentImported?: boolean }) | undefined;
+            const alreadyImported = current?.type === "file"
+              && currentData?.chatAttachmentKey === data.chatAttachmentKey
+              && currentData?.chatAttachmentImported === true;
+            return {
+              ...node,
+              data: { ...data, chatAttachmentImported: alreadyImported ? true : false } as WorkflowNodeData,
+            };
+          }),
+        }
+      : graph;
+
+    pendingGraphRef.current = nextGraph;
     setSaveState("idle");
     setSaveError(null);
-  }, [setNodes, setEdges]);
+
+    if (nextGraph.nodes.length > 0) {
+      setChatOpen(false);
+    }
+
+    const commitSlice = (target: WorkflowGraph, visibleNodeIds: Set<string>) => {
+      const visibleNodes = target.nodes.filter((n) => visibleNodeIds.has(n.id));
+      const visibleEdges = target.edges.filter(
+        (e) => visibleNodeIds.has(e.source) && visibleNodeIds.has(e.target),
+      );
+      setNodes(toFlowNodes(visibleNodes));
+      setEdges(toFlowEdges(visibleEdges));
+      if (visibleNodes.length > 0) {
+        requestAnimationFrame(() => {
+          void fitView({ padding: 0.22, duration: 240, maxZoom: 1 });
+        });
+      }
+    };
+
+    const currentIds = new Set(readNodes().map((n) => n.id));
+    const newlyAdded = nextGraph.nodes.filter((n) => !currentIds.has(n.id));
+
+    if (options.final) {
+      stopNodeReveal();
+      commitSlice(nextGraph, new Set(nextGraph.nodes.map((n) => n.id)));
+    } else if (newlyAdded.length <= 1 && revealTimerRef.current === null) {
+      commitSlice(nextGraph, new Set(nextGraph.nodes.map((n) => n.id)));
+    } else {
+      // Reveal newly arrived nodes one by one at a crisp ~180ms cadence so
+      // fast/batched streams and patches visibly animate in step-by-step.
+      if (revealTimerRef.current === null) {
+        const revealedIds = new Set<string>(
+          nextGraph.nodes.filter((n) => currentIds.has(n.id)).map((n) => n.id),
+        );
+        if (newlyAdded[0]) revealedIds.add(newlyAdded[0].id);
+        commitSlice(nextGraph, revealedIds);
+
+        revealTimerRef.current = window.setInterval(() => {
+          const target = pendingGraphRef.current;
+          if (!target) {
+            stopNodeReveal();
+            return;
+          }
+          const nextUnrevealed = target.nodes.find((n) => !revealedIds.has(n.id));
+          if (!nextUnrevealed) {
+            commitSlice(target, new Set(target.nodes.map((n) => n.id)));
+            stopNodeReveal();
+            return;
+          }
+          revealedIds.add(nextUnrevealed.id);
+          commitSlice(target, revealedIds);
+          if (target.nodes.every((n) => revealedIds.has(n.id))) {
+            stopNodeReveal();
+          }
+        }, 180);
+      }
+    }
+
+    if (!options.final) return;
+
+    const imports = nextGraph.nodes.flatMap((node) => {
+      if (node.type !== "file") return [];
+      const data = node.data as WorkflowNodeData & { chatAttachmentKey?: string; chatAttachmentImported?: boolean };
+      return data.chatAttachmentKey && data.chatAttachmentImported !== true
+        ? [{ nodeId: node.id, key: data.chatAttachmentKey }]
+        : [];
+    });
+    if (imports.length > 0) {
+      setChatAttachmentImportStates(Object.fromEntries(imports.map(({ nodeId }) => [nodeId, { status: "pending" }])));
+      void Promise.all(imports.map(({ nodeId, key }) => importChatAttachmentForNode(nodeId, key)));
+    }
+  }, [setNodes, setEdges, importChatAttachmentForNode, fitView, readNodes, stopNodeReveal]);
 
   if (!me) {
     return (
@@ -592,9 +790,9 @@ function WorkflowEditorInner({ workflowId }: { workflowId?: string }) {
           </Button>
           {saveState === "saved" ? <span className="text-xs text-muted-foreground">Saved</span> : null}
           {saveState === "error" && saveError ? <span className="max-w-xs truncate text-xs text-destructive" title={saveError}>{saveError}</span> : null}
-          <Button variant="ghost" size="sm" onClick={onAskAi} aria-label="Ask AI">
-            <Sparkles />
-            <span className="hidden sm:inline">Ask AI</span>
+          <Button variant="ghost" size="sm" data-ai-chatbot-trigger onClick={onAskAi} aria-label="Ask AI">
+            <Sparkles className={cn(aiBusy && !chatOpen && "animate-pulse text-[#5893f8]")} />
+            <span className="hidden sm:inline">{aiBusy && !chatOpen ? "Building…" : "Ask AI"}</span>
           </Button>
           <Button variant="ghost" size="sm" onClick={onNewWorkflow} aria-label="New workflow">
             <Plus />
@@ -636,12 +834,15 @@ function WorkflowEditorInner({ workflowId }: { workflowId?: string }) {
             <CanvasToolbar onRun={() => void onRun()} />
           </ReactFlow>
 
-          {chatOpen && effectiveId ? (
+          {effectiveId ? (
             <WorkflowChatPanel
+              key={effectiveId}
+              open={chatOpen}
               workflowId={effectiveId}
               workflowName={name}
               getGraph={getGraph}
               onApplyGraph={applyGraphToCanvas}
+              onBusyChange={setAiBusy}
               onClose={() => setChatOpen(false)}
             />
           ) : null}
@@ -669,6 +870,8 @@ function WorkflowEditorInner({ workflowId }: { workflowId?: string }) {
             ensureWorkflowId={ensureWorkflowId}
             latestRunId={effectiveRunId}
             latestStep={steps?.find((s) => s.nodeId === selectedNode.id)}
+            chatAttachmentImportState={chatAttachmentImportStates[selectedNode.id]}
+            onRetryChatAttachmentImport={importChatAttachmentForNode}
             onPreviewFile={openFilePreview}
             onChange={updateSelected}
             onClose={() => {
@@ -1231,6 +1434,8 @@ function NodeConfigPanel({
   ensureWorkflowId,
   latestRunId,
   latestStep,
+  chatAttachmentImportState,
+  onRetryChatAttachmentImport,
   onChange,
   onClose,
   onDelete,
@@ -1241,16 +1446,26 @@ function NodeConfigPanel({
   ensureWorkflowId?: () => Promise<string>;
   latestRunId?: Id<"runs"> | null;
   latestStep?: RunStepSummary;
+  chatAttachmentImportState?: ChatAttachmentImportState;
+  onRetryChatAttachmentImport: (nodeId: string, chatAttachmentKey: string) => Promise<void>;
   onChange: (updater: (data: WorkflowNodeData) => WorkflowNodeData) => void;
   onClose: () => void;
   onDelete: () => void;
   onPreviewFile?: (file: PreviewTarget) => void;
 }) {
   const nodeType = node.type as WorkflowNodeType;
-  const data = node.data as WorkflowNodeData & { goal?: string; allowedOrigins?: string; triggerKind?: string };
+  const data = node.data as WorkflowNodeData & {
+    goal?: string;
+    allowedOrigins?: string;
+    triggerKind?: string;
+    chatAttachmentKey?: string;
+    chatAttachmentImported?: boolean;
+  };
   const hasGoal = isGoalBearingType(nodeType);
   const isBrowserTask = nodeType === "browser-task";
+  const isInputNode = nodeType === "input";
   const isTrigger = nodeType === "trigger";
+  const supportsCustomInputs = isInputNode;
   const inputs = (data.inputs ?? []) as CustomInput[];
   const tabs = useMemo(() => tabsForNodeType(nodeType), [nodeType]);
   const [activeTab, setActiveTab] = useState<NodePanelTab>("config");
@@ -1386,12 +1601,18 @@ function NodeConfigPanel({
           </label>
         ) : null}
 
-        <div className={cn("flex flex-col gap-2.5", (isTrigger || hasGoal || isBrowserTask) && "border-t border-border/60 pt-4")}>
-          {nodeType !== "file" ? (
+        {supportsCustomInputs || nodeType === "file" ? (
+        <div className="flex flex-col gap-2.5">
+          {supportsCustomInputs ? (
           <>
           <span className="text-xs font-medium text-muted-foreground">
-            Add an input
+            {isInputNode ? "Set values" : "Add an input"}
           </span>
+          {isInputNode ? (
+            <p className="-mt-1 text-[11px] leading-relaxed text-muted-foreground">
+              Saved with this workflow and passed to connected steps on each run.
+            </p>
+          ) : null}
           <div className="grid grid-cols-2 gap-1.5">
             {inputTypeOptions.map(({ type, label, icon: Icon }) => (
               <button
@@ -1487,7 +1708,7 @@ function NodeConfigPanel({
                               type={input.type === "number" ? "number" : "text"}
                               value={input.value}
                               onChange={(e) => updateInput(input.id, { value: e.target.value })}
-                              placeholder={input.type === "file" ? "File reference" : "Value"}
+                              placeholder="Value"
                             />
                           </div>
                         )}
@@ -1503,12 +1724,22 @@ function NodeConfigPanel({
 
           {nodeType === "file" ? (
             workflowId ? (
-              <FileNodeAttachments workflowId={workflowId} nodeId={node.id} onPreview={onPreviewFile} />
+              <FileNodeAttachments
+                workflowId={workflowId}
+                nodeId={node.id}
+                chatAttachmentKey={data.chatAttachmentKey}
+                chatAttachmentImported={data.chatAttachmentImported}
+                importStatus={chatAttachmentImportState?.status}
+                importError={chatAttachmentImportState?.error}
+                onRetryChatImport={onRetryChatAttachmentImport}
+                onPreview={onPreviewFile}
+              />
             ) : (
               <p className="text-xs text-muted-foreground">Save the workflow to attach files.</p>
             )
           ) : null}
         </div>
+        ) : null}
           </>
         ) : null}
 

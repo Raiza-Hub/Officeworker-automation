@@ -12,6 +12,7 @@ import { MAX_FILE_BYTES } from "@/lib/file-caps";
 export type ChatAttachment = { key: string; name: string; mediaType: string; size: number };
 
 type GraphPayload = { graph: WorkflowGraph; explanation?: string };
+type GraphApplyOptions = { final: boolean };
 
 // Single dedupe key so previews (onData) and final graph parts (onFinish /
 // messages effect) never double-apply or skip each other's dedupe.
@@ -26,12 +27,13 @@ export function useWorkflowChat({
 }: {
   workflowId: Id<"workflows">;
   getGraph: () => WorkflowGraph;
-  onApplyGraph: (graph: WorkflowGraph) => void;
+  onApplyGraph: (graph: WorkflowGraph, options: GraphApplyOptions) => void;
 }) {
   const stored = useQuery(api.workflowChat.listForWorkflow, { workflowId });
   const addMessage = useMutation(api.workflowChat.addMessage);
   const replaceLatestAssistant = useMutation(api.workflowChat.replaceLatestAssistant);
-  return useWorkflowChatInner({ workflowId, getGraph, onApplyGraph, stored, addMessage, replaceLatestAssistant });
+  const clearMessages = useMutation(api.workflowChat.clear);
+  return useWorkflowChatInner({ workflowId, getGraph, onApplyGraph, stored, addMessage, replaceLatestAssistant, clearMessages });
 }
 
 // Split to avoid conditional hook issues; actual hook below.
@@ -42,13 +44,15 @@ function useWorkflowChatInner({
   stored,
   addMessage,
   replaceLatestAssistant,
+  clearMessages,
 }: {
   workflowId: Id<"workflows">;
   getGraph: () => WorkflowGraph;
-  onApplyGraph: (graph: WorkflowGraph) => void;
+  onApplyGraph: (graph: WorkflowGraph, options: GraphApplyOptions) => void;
   stored: Array<{ _id: string; role: "user" | "assistant"; text: string; attachments?: ChatAttachment[]; createdAt: number }> | undefined;
   addMessage: (args: { workflowId: Id<"workflows">; role: "user" | "assistant"; text: string; attachments?: ChatAttachment[] }) => Promise<unknown>;
   replaceLatestAssistant: (args: { workflowId: Id<"workflows">; text: string }) => Promise<unknown>;
+  clearMessages: (args: { workflowId: Id<"workflows"> }) => Promise<unknown>;
 }) {
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   const [uploading, setUploading] = useState(false);
@@ -65,7 +69,7 @@ function useWorkflowChatInner({
     const key = graphKey(type, graph);
     if (lastAppliedRef.current === key) return;
     lastAppliedRef.current = key;
-    onApplyGraph(graph);
+    onApplyGraph(graph, { final: type === "data-graph" || type === "data-patch" });
   };
 
   const transport = useMemo(
@@ -150,12 +154,13 @@ function useWorkflowChatInner({
 
   const send = async (text: string) => {
     const trimmed = text.trim();
-    if (!trimmed || chat.status === "streaming" || chat.status === "submitted") return;
+    if ((!trimmed && attachments.length === 0) || chat.status === "streaming" || chat.status === "submitted") return;
+    const messageText = trimmed || `Add the attached file${attachments.length === 1 ? "" : "s"} to this workflow.`;
     regeneratingRef.current = false;
-    await addMessage({ workflowId, role: "user", text: trimmed, attachments: attachments.length ? attachments : undefined });
+    await addMessage({ workflowId, role: "user", text: messageText, attachments: attachments.length ? attachments : undefined });
     const pending = attachments;
     setAttachments([]);
-    await chat.sendMessage({ text: trimmed }, { body: { graph: getGraph(), attachments: pending } });
+    await chat.sendMessage({ text: messageText }, { body: { graph: getGraph(), attachments: pending } });
   };
 
   const regenerate = () => {
@@ -163,6 +168,14 @@ function useWorkflowChatInner({
     void chat.regenerate().catch(() => {
       regeneratingRef.current = false;
     });
+  };
+
+  const clear = async () => {
+    regeneratingRef.current = false;
+    lastAppliedRef.current = "";
+    chat.setMessages([]);
+    setAttachments([]);
+    await clearMessages({ workflowId });
   };
 
   const removeAttachment = (key: string) => setAttachments((a) => a.filter((x) => x.key !== key));
@@ -199,6 +212,7 @@ function useWorkflowChatInner({
     error: chat.error,
     stop: chat.stop,
     regenerate,
+    clear,
     send,
     attachments,
     setAttachments,

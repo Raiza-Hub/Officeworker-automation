@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Workflow } from "lucide-react";
 import type { Id } from "@convex/_generated/dataModel";
 import type { WorkflowGraph } from "@/lib/workflow-graph";
@@ -15,16 +15,20 @@ function messageText(message: { parts: Array<{ type: string; text?: string }> })
 }
 
 export function WorkflowChatPanel({
+  open,
   workflowId,
   workflowName,
   getGraph,
   onApplyGraph,
+  onBusyChange,
   onClose,
 }: {
+  open: boolean;
   workflowId: Id<"workflows">;
   workflowName: string;
   getGraph: () => WorkflowGraph;
-  onApplyGraph: (graph: WorkflowGraph) => void;
+  onApplyGraph: (graph: WorkflowGraph, options: { final: boolean }) => void;
+  onBusyChange?: (busy: boolean) => void;
   onClose: () => void;
 }) {
   const chat = useWorkflowChat({ workflowId, getGraph, onApplyGraph });
@@ -32,6 +36,10 @@ export function WorkflowChatPanel({
   const fileRef = useRef<HTMLInputElement>(null);
 
   const isBusy = chat.status === "streaming" || chat.status === "submitted";
+
+  useEffect(() => {
+    onBusyChange?.(isBusy);
+  }, [isBusy, onBusyChange]);
   const submit = async () => {
     const text = input.trim();
     if ((!text && chat.attachments.length === 0) || isBusy) return;
@@ -107,18 +115,19 @@ export function WorkflowChatPanel({
         }}
       />
       <AiChatbotShell
-        open
+        open={open}
         onClose={onClose}
         title={workflowName || "Workflow assistant"}
         timestampLabel="Today"
         messages={messages}
         isBusy={isBusy}
-        busyLabel="Updating workflow…"
+        busyLabel={graph.nodes.length === 0 ? "Generating workflow…" : "Updating workflow…"}
         input={input}
         onInputChange={setInput}
         onSubmit={() => void submit()}
         onStop={() => void chat.stop()}
         onRegenerate={() => void chat.regenerate()}
+        onClear={() => void chat.clear()}
         sources={sources}
         sourcesTitle="Workflow context"
         attachments={chat.attachments}
