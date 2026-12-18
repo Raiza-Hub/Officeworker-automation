@@ -11,13 +11,13 @@ import { MAX_FILE_BYTES } from "@/lib/file-caps";
 
 export type ChatAttachment = { key: string; name: string; mediaType: string; size: number };
 
-type GraphPayload = { graph: WorkflowGraph; explanation?: string };
-type GraphApplyOptions = { final: boolean };
+type GraphPayload = { graph: WorkflowGraph; explanation?: string; title?: string };
+type GraphApplyOptions = { final: boolean; title?: string };
 
 // Single dedupe key so previews (onData) and final graph parts (onFinish /
 // messages effect) never double-apply or skip each other's dedupe.
-function graphKey(type: string, graph: WorkflowGraph): string {
-  return `${type}:${graph.nodes.map((n) => n.id).join(",")}:${graph.edges.map((e) => e.id).join(",")}`;
+function graphKey(type: string, graph: WorkflowGraph, title?: string): string {
+  return `${type}:${title ?? ""}:${graph.nodes.map((n) => n.id).join(",")}:${graph.edges.map((e) => e.id).join(",")}`;
 }
 
 export function useWorkflowChat({
@@ -64,12 +64,12 @@ function useWorkflowChatInner({
   // assistant row in Convex; normal sends always append.
   const regeneratingRef = useRef(false);
 
-  const applyGraph = (type: string, graph: WorkflowGraph | undefined | null) => {
+  const applyGraph = (type: string, graph: WorkflowGraph | undefined | null, title?: string) => {
     if (!graph || !Array.isArray((graph as any).nodes)) return;
-    const key = graphKey(type, graph);
+    const key = graphKey(type, graph, title);
     if (lastAppliedRef.current === key) return;
     lastAppliedRef.current = key;
-    onApplyGraph(graph, { final: type === "data-graph" || type === "data-patch" });
+    onApplyGraph(graph, { final: type === "data-graph" || type === "data-patch", ...(title ? { title } : {}) });
   };
 
   const transport = useMemo(
@@ -123,7 +123,7 @@ function useWorkflowChatInner({
         if (part?.type === "data-graph" || part?.type === "data-patch") {
           const payload = part.data as GraphPayload | undefined;
           if (payload?.graph && payload.graph.nodes) {
-            applyGraph(part.type as string, payload.graph);
+            applyGraph(part.type as string, payload.graph, part.type === "data-graph" ? payload.title : undefined);
           }
         }
       }
@@ -146,7 +146,7 @@ function useWorkflowChatInner({
       for (const part of message.parts as Array<any>) {
         if (part?.type === "data-graph" || part?.type === "data-patch") {
           const payload = part.data as GraphPayload | undefined;
-          if (payload?.graph) applyGraph(part.type as string, payload.graph);
+          if (payload?.graph) applyGraph(part.type as string, payload.graph, part.type === "data-graph" ? payload.title : undefined);
         }
       }
     }

@@ -27,7 +27,7 @@ export function WorkflowChatPanel({
   workflowId: Id<"workflows">;
   workflowName: string;
   getGraph: () => WorkflowGraph;
-  onApplyGraph: (graph: WorkflowGraph, options: { final: boolean }) => void;
+  onApplyGraph: (graph: WorkflowGraph, options: { final: boolean; title?: string }) => void;
   onBusyChange?: (busy: boolean) => void;
   onClose: () => void;
 }) {

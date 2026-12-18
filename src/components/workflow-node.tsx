@@ -35,6 +35,7 @@ type NodeDataWithPreview = WorkflowNodeData & {
   chatAttachmentImportStatus?: "pending" | "failed";
   chatAttachmentImportError?: string;
   runStatus?: string;
+  runStatusLoading?: boolean;
   workflowId?: string;
 };
 
@@ -134,8 +135,7 @@ function getMissingFieldWarnings(
       warnings.push(`${empty.length} empty`);
     }
 
-    const hasSecret = inputs.some((i) => i.type === "secret" && String(i.value ?? "").trim() !== "");
-    if (hasSecret && parseAllowedOrigins(String(data.allowedOrigins ?? "")).length === 0) {
+    if (parseAllowedOrigins(String(data.allowedOrigins ?? "")).length === 0) {
       warnings.push("Needs origin");
     }
   }
@@ -155,6 +155,15 @@ function getMissingFieldWarnings(
   }
 
   return warnings;
+}
+
+function BadgeSkeleton() {
+  return (
+    <span
+      className="inline-flex h-[20px] w-24 animate-pulse rounded bg-white/10 motion-reduce:animate-none"
+      aria-hidden="true"
+    />
+  );
 }
 
 function StatusPill({ status }: { status: StatusBadgeConfig }) {
@@ -456,8 +465,10 @@ export function WorkflowNodeCard({ id, type, data, selected }: NodeProps) {
       ? { workflowId: nodeData.workflowId as Id<"workflows">, nodeId: id }
       : "skip",
   );
+  const fileLoading = nodeType === "file" && Boolean(nodeData.workflowId) && fileRecord === undefined;
   const fileMissing = nodeType === "file" ? (nodeData.workflowId ? fileRecord === null : true) : false;
   const warnings = getMissingFieldWarnings(nodeType, nodeData, fileMissing);
+  const statusOrWarningsLoading = Boolean(nodeData.runStatusLoading) || fileLoading;
 
   return (
     <div
@@ -491,17 +502,23 @@ export function WorkflowNodeCard({ id, type, data, selected }: NodeProps) {
       <div className="px-3.5 pb-3">
         <NodeBody type={nodeType} data={nodeData} nodeId={id} />
 
-        {warnings.length > 0 || status ? (
+        {warnings.length > 0 || status || statusOrWarningsLoading ? (
           <div className="mt-2.5 flex items-center justify-between gap-2">
             {warnings.length > 0 ? (
               <span className="inline-flex min-w-0 items-center gap-1.5 rounded bg-amber-500/[0.12] px-2 py-0.5 text-[11px] font-medium text-amber-300">
                 <AlertTriangle className="size-3 shrink-0 text-amber-400" />
                 <span className="truncate">{warnings[0]}</span>
               </span>
+            ) : statusOrWarningsLoading ? (
+              <BadgeSkeleton />
             ) : (
               <span />
             )}
-            {status ? <StatusPill status={status} /> : null}
+            {status ? (
+              <StatusPill status={status} />
+            ) : statusOrWarningsLoading ? (
+              <BadgeSkeleton />
+            ) : null}
           </div>
         ) : null}
       </div>

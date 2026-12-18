@@ -415,10 +415,20 @@ function WorkflowEditorInner({ workflowId }: { workflowId?: string }) {
 
   const displayNodes = useMemo(() => {
     const byNode = steps ? new Map(steps.map((s) => [s.nodeId, s.status])) : null;
+    const statusLoading = Boolean(effectiveRunId) && steps === undefined;
     return nodes.map((node) => {
       const status = byNode?.get(node.id);
       if (node.type !== "file") {
-        return status ? { ...node, data: { ...node.data, runStatus: status } } : node;
+        return status || statusLoading
+          ? {
+              ...node,
+              data: {
+                ...node.data,
+                ...(status ? { runStatus: status } : {}),
+                ...(statusLoading ? { runStatusLoading: true } : {}),
+              },
+            }
+          : node;
       }
       // File nodes additionally carry the active workflow id (render-time
       // only, never persisted) so the card can show the current attachment.
@@ -427,6 +437,7 @@ function WorkflowEditorInner({ workflowId }: { workflowId?: string }) {
         data: {
           ...node.data,
           ...(status ? { runStatus: status } : {}),
+          ...(statusLoading ? { runStatusLoading: true } : {}),
           ...(effectiveId ? { workflowId: effectiveId } : {}),
           ...(chatAttachmentImportStates[node.id]
             ? {
@@ -437,7 +448,7 @@ function WorkflowEditorInner({ workflowId }: { workflowId?: string }) {
         },
       };
     });
-  }, [nodes, steps, effectiveId, chatAttachmentImportStates]);
+  }, [nodes, steps, effectiveId, chatAttachmentImportStates, effectiveRunId]);
 
   const onNodesChange: OnNodesChange<RFNode> = useCallback((changes) => {
     setNodes((changes as unknown as { applyTo: (n: RFNode[]) => RFNode[] }).applyTo(readNodes()));
@@ -627,7 +638,7 @@ function WorkflowEditorInner({ workflowId }: { workflowId?: string }) {
 
   useEffect(() => stopNodeReveal, [stopNodeReveal]);
 
-  const applyGraphToCanvas = useCallback((graph: WorkflowGraph, options: { final: boolean }) => {
+  const applyGraphToCanvas = useCallback((graph: WorkflowGraph, options: { final: boolean; title?: string }) => {
     const currentById = new Map(readNodes().map((node) => [node.id, node]));
     const nextGraph: WorkflowGraph = options.final
       ? {
@@ -652,6 +663,17 @@ function WorkflowEditorInner({ workflowId }: { workflowId?: string }) {
     pendingGraphRef.current = nextGraph;
     setSaveState("idle");
     setSaveError(null);
+
+    if (options.final && options.title) {
+      const currentName = (isDraft ? useWorkflowDraft.getState().draft.name : useWorkflowDraft.getState().editor.name).trim();
+      if (!currentName || currentName === "Untitled workflow") {
+        setName(options.title);
+        const targetId = readWorkflowId();
+        if (targetId) {
+          void rename({ id: targetId, name: options.title }).catch(() => undefined);
+        }
+      }
+    }
 
     if (nextGraph.nodes.length > 0) {
       setChatOpen(false);
@@ -723,7 +745,7 @@ function WorkflowEditorInner({ workflowId }: { workflowId?: string }) {
       setChatAttachmentImportStates(Object.fromEntries(imports.map(({ nodeId }) => [nodeId, { status: "pending" }])));
       void Promise.all(imports.map(({ nodeId, key }) => importChatAttachmentForNode(nodeId, key)));
     }
-  }, [setNodes, setEdges, importChatAttachmentForNode, fitView, readNodes, stopNodeReveal]);
+  }, [setNodes, setEdges, importChatAttachmentForNode, fitView, readNodes, stopNodeReveal, isDraft, setName, readWorkflowId, rename]);
 
   if (!me) {
     return (

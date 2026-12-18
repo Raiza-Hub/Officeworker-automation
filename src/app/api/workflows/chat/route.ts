@@ -190,7 +190,10 @@ export async function POST(req: Request) {
         ensureChatAttachmentsHaveFileNodes(parsed.graph, attachments),
       );
       writeText(parsed.explanation);
-      writer.write({ type: "data-graph" as const, data: { graph, explanation: parsed.explanation } } as any);
+      writer.write({
+        type: "data-graph" as const,
+        data: { graph, explanation: parsed.explanation, ...(parsed.title ? { title: parsed.title } : {}) },
+      } as any);
     },
   });
 

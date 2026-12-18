@@ -8,7 +8,7 @@ import {
 } from "./workflow-graph";
 
 export type GraphParseResult =
-  | { ok: true; graph: WorkflowGraph; explanation: string }
+  | { ok: true; graph: WorkflowGraph; explanation: string; title?: string }
   | { ok: false; error: string };
 
 export type GraphPatch = {
@@ -129,6 +129,12 @@ function normalizeExplanation(value: unknown, fallback: string): string {
   return typeof value === "string" && value.trim() ? value.trim() : fallback;
 }
 
+function normalizeTitle(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const title = value.trim().replace(/\s+/g, " ").slice(0, 60).trim();
+  return title ? title : undefined;
+}
+
 export function parseModelGraph(text: string): GraphParseResult {
   const json = extractJsonObject(text);
   if (!json) return { ok: false, error: "Model did not return a JSON graph" };
@@ -146,7 +152,8 @@ export function parseModelGraph(text: string): GraphParseResult {
     obj.explanation,
     describeGraph(result.data),
   );
-  return { ok: true, graph: result.data, explanation };
+  const title = normalizeTitle(obj.title);
+  return { ok: true, graph: result.data, explanation, ...(title ? { title } : {}) };
 }
 
 export function describeGraph(graph: WorkflowGraph): string {
@@ -330,7 +337,7 @@ export function applyGraphPatch(graph: WorkflowGraph, patch: GraphPatch): PatchA
 const GRAPH_CONTRACT = `You build workflow graphs as JSON. Return ONLY a single JSON object (no markdown fences, no commentary).
 
 Graph schema (for generation):
-{"explanation": string, "graph": {"nodes":[WorkflowNode,...], "edges":[WorkflowEdge,...]}}
+{"explanation": string, "title": string, "graph": {"nodes":[WorkflowNode,...], "edges":[WorkflowEdge,...]}}
 
 Patch schema (for edits):
 {"explanation": string, "patch": {"upsertNodes":[WorkflowNode,...], "removeNodeIds":[string,...], "upsertEdges":[WorkflowEdge,...], "removeEdgeIds":[string,...]}}
@@ -394,6 +401,7 @@ export function buildGenerationMessages(prompt: string, attachments: AttachmentR
       content:
         GRAPH_CONTRACT +
         "\n\nProduce a complete, valid workflow graph for the user's task. Be concrete in goals and conservative about unknown values (leave them as empty inputs)." +
+        "\nAlso return a short, specific workflow title (3-7 words) in `title` for this new workflow. Do not include `title` in patch responses." +
         "\n\nAttachment handling: chat attachments are copied into workflow File node slots after the graph is validated. Create or reuse a File node for each available attachment using its exact key in chatAttachmentKey, set chatAttachmentImported to false, and connect it to the appropriate Process File node(s). If the task needs file processing, create a Process File node if needed. Do not create file-type CustomInput fields or invent attachment keys." +
         `\n\nAvailable attachments:\n${formatAttachments(attachments)}`,
     },

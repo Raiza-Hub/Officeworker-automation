@@ -50,7 +50,20 @@ describe("parseModelGraph", () => {
     if (result.ok) {
       expect(result.graph.nodes).toHaveLength(3);
       expect(result.explanation).toBe("Built it.");
+      expect(result.title).toBeUndefined();
     }
+  });
+
+  it("accepts a generated title", () => {
+    const result = parseModelGraph(JSON.stringify({ explanation: "Built it.", title: "  Portal   Invoice Summary  ", graph: VALID_GRAPH }));
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.title).toBe("Portal Invoice Summary");
+  });
+
+  it("ignores a blank title", () => {
+    const result = parseModelGraph(JSON.stringify({ explanation: "Built it.", title: "   ", graph: VALID_GRAPH }));
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.title).toBeUndefined();
   });
 
   it("accepts a bare graph for backward compat", () => {
@@ -181,6 +194,7 @@ describe("prompt builders", () => {
     expect(messages[0].content).toContain("chatAttachmentKey");
     expect(messages[0].content).toContain("File node");
     expect(messages[0].content).not.toContain("value set to the attachment key");
+    expect(messages[0].content).toContain("workflow title");
   });
 });
 
