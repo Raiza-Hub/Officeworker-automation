@@ -135,8 +135,7 @@ function getMissingFieldWarnings(
       warnings.push(`${empty.length} empty`);
     }
 
-    const hasSecret = inputs.some((i) => i.type === "secret" && String(i.value ?? "").trim() !== "");
-    if (hasSecret && parseAllowedOrigins(String(data.allowedOrigins ?? "")).length === 0) {
+    if (parseAllowedOrigins(String(data.allowedOrigins ?? "")).length === 0) {
       warnings.push("Needs origin");
     }
   }
