@@ -415,10 +415,20 @@ function WorkflowEditorInner({ workflowId }: { workflowId?: string }) {
 
   const displayNodes = useMemo(() => {
     const byNode = steps ? new Map(steps.map((s) => [s.nodeId, s.status])) : null;
+    const statusLoading = Boolean(effectiveRunId) && steps === undefined;
     return nodes.map((node) => {
       const status = byNode?.get(node.id);
       if (node.type !== "file") {
-        return status ? { ...node, data: { ...node.data, runStatus: status } } : node;
+        return status || statusLoading
+          ? {
+              ...node,
+              data: {
+                ...node.data,
+                ...(status ? { runStatus: status } : {}),
+                ...(statusLoading ? { runStatusLoading: true } : {}),
+              },
+            }
+          : node;
       }
       // File nodes additionally carry the active workflow id (render-time
       // only, never persisted) so the card can show the current attachment.
@@ -427,6 +437,7 @@ function WorkflowEditorInner({ workflowId }: { workflowId?: string }) {
         data: {
           ...node.data,
           ...(status ? { runStatus: status } : {}),
+          ...(statusLoading ? { runStatusLoading: true } : {}),
           ...(effectiveId ? { workflowId: effectiveId } : {}),
           ...(chatAttachmentImportStates[node.id]
             ? {
@@ -437,7 +448,7 @@ function WorkflowEditorInner({ workflowId }: { workflowId?: string }) {
         },
       };
     });
-  }, [nodes, steps, effectiveId, chatAttachmentImportStates]);
+  }, [nodes, steps, effectiveId, chatAttachmentImportStates, effectiveRunId]);
 
   const onNodesChange: OnNodesChange<RFNode> = useCallback((changes) => {
     setNodes((changes as unknown as { applyTo: (n: RFNode[]) => RFNode[] }).applyTo(readNodes()));
