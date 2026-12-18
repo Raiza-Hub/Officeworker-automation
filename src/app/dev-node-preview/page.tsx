@@ -3,11 +3,11 @@
 import { Background, BackgroundVariant, ReactFlow, ReactFlowProvider, useReactFlow, type Edge, type Node } from "@xyflow/react";
 import { useEffect } from "react";
 import { WorkflowNodeCard } from "@/components/workflow-node";
-import { createWorkflowNode, workflowNodeTypes, type WorkflowNodeData, type WorkflowNodeType } from "@/lib/workflow-graph";
+import { createWorkflowNode, workflowNodeTypes, type CustomInput, type WorkflowNodeType } from "@/lib/workflow-graph";
 
 type PreviewData = {
   label: string;
-  inputs: WorkflowNodeData["inputs"];
+  inputs: CustomInput[];
   goal?: string;
   allowedOrigins?: string;
   triggerKind?: "manual" | "schedule";

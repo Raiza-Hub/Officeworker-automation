@@ -22,7 +22,6 @@ export const goalBearingNodeTypes = [
   "condition",
   "loop",
   "human-approval",
-  "output",
 ] as const;
 
 const goalBearingSet = new Set<string>(goalBearingNodeTypes);
@@ -75,6 +74,10 @@ const goalOnlyDataSchema = z.object({
   ...goalField,
 });
 
+const outputDataSchema = z.object({
+  label: z.string(),
+});
+
 const nodeDataSchemas = {
   trigger: triggerDataSchema,
   input: inputDataSchema,
@@ -85,7 +88,7 @@ const nodeDataSchemas = {
   condition: goalOnlyDataSchema,
   loop: goalOnlyDataSchema,
   "human-approval": goalOnlyDataSchema,
-  output: goalOnlyDataSchema,
+  output: outputDataSchema,
 } satisfies Record<WorkflowNodeType, z.ZodTypeAny>;
 
 const nodeSchemaFor = <T extends WorkflowNodeType>(type: T) =>
@@ -164,8 +167,9 @@ export function createDefaultNodeData(type: WorkflowNodeType): WorkflowNodeData 
     case "condition":
     case "loop":
     case "human-approval":
-    case "output":
       return { label: defaultLabels[type], goal: "", inputs: [] };
+    case "output":
+      return { label: defaultLabels[type] };
   }
 }
 

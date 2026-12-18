@@ -34,7 +34,7 @@ const VALID_GRAPH: WorkflowGraph = {
       id: "output-1",
       type: "output",
       position: { x: 0, y: 280 },
-      data: { label: "Done", goal: "Report the result.", inputs: [] },
+      data: { label: "Done" },
     },
   ],
   edges: [
@@ -207,11 +207,11 @@ describe("redactGraphForPrompt", () => {
 
   it("replaces vault references on secret inputs with a placeholder", () => {
     const redacted = redactGraphForPrompt(secretGraph);
-    const input = redacted.nodes[0].data.inputs[0];
-    expect(input.value).toBe("[saved secret]");
-    expect(input.value).not.toContain("vault:");
+    const inputs = (redacted.nodes[0].data as { inputs: Array<{ value: string }> }).inputs;
+    expect(inputs[0].value).toBe("[saved secret]");
+    expect(inputs[0].value).not.toContain("vault:");
     // non-secret values untouched
-    expect(redacted.nodes[0].data.inputs[1].value).toBe("https://example.com");
+    expect(inputs[1].value).toBe("https://example.com");
   });
 
   it("never leaks secret values into patch prompts", () => {

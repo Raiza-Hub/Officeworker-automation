@@ -68,7 +68,6 @@ describe("workflow graph contract", () => {
       "condition",
       "loop",
       "human-approval",
-      "output",
     ]);
 
     for (const type of goalTypes) {
@@ -90,6 +89,16 @@ describe("workflow graph contract", () => {
       });
       expect(emptyGoal.success).toBe(false);
     }
+  });
+
+  it("keeps output nodes goal- and input-free and strips legacy fields", () => {
+    expect(createDefaultNodeData("output")).toEqual({ label: "Output" });
+
+    const parsed = workflowGraphSchema.parse({
+      nodes: [baseNode("output", { label: "Result", goal: "old goal", inputs: [] })],
+      edges: [],
+    });
+    expect(parsed.nodes[0].data).toEqual({ label: "Result" });
   });
 
   it("does not require a goal on non-goal nodes", () => {
