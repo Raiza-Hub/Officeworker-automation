@@ -16,8 +16,8 @@ type GraphApplyOptions = { final: boolean; title?: string };
 
 // Single dedupe key so previews (onData) and final graph parts (onFinish /
 // messages effect) never double-apply or skip each other's dedupe.
-function graphKey(type: string, graph: WorkflowGraph): string {
-  return `${type}:${graph.nodes.map((n) => n.id).join(",")}:${graph.edges.map((e) => e.id).join(",")}`;
+function graphKey(type: string, graph: WorkflowGraph, title?: string): string {
+  return `${type}:${title ?? ""}:${graph.nodes.map((n) => n.id).join(",")}:${graph.edges.map((e) => e.id).join(",")}`;
 }
 
 export function useWorkflowChat({
@@ -66,7 +66,7 @@ function useWorkflowChatInner({
 
   const applyGraph = (type: string, graph: WorkflowGraph | undefined | null, title?: string) => {
     if (!graph || !Array.isArray((graph as any).nodes)) return;
-    const key = graphKey(type, graph);
+    const key = graphKey(type, graph, title);
     if (lastAppliedRef.current === key) return;
     lastAppliedRef.current = key;
     onApplyGraph(graph, { final: type === "data-graph" || type === "data-patch", ...(title ? { title } : {}) });
