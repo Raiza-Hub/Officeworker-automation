@@ -627,7 +627,7 @@ function WorkflowEditorInner({ workflowId }: { workflowId?: string }) {
 
   useEffect(() => stopNodeReveal, [stopNodeReveal]);
 
-  const applyGraphToCanvas = useCallback((graph: WorkflowGraph, options: { final: boolean }) => {
+  const applyGraphToCanvas = useCallback((graph: WorkflowGraph, options: { final: boolean; title?: string }) => {
     const currentById = new Map(readNodes().map((node) => [node.id, node]));
     const nextGraph: WorkflowGraph = options.final
       ? {
@@ -652,6 +652,17 @@ function WorkflowEditorInner({ workflowId }: { workflowId?: string }) {
     pendingGraphRef.current = nextGraph;
     setSaveState("idle");
     setSaveError(null);
+
+    if (options.final && options.title) {
+      const currentName = (isDraft ? useWorkflowDraft.getState().draft.name : useWorkflowDraft.getState().editor.name).trim();
+      if (!currentName || currentName === "Untitled workflow") {
+        setName(options.title);
+        const targetId = readWorkflowId();
+        if (targetId) {
+          void rename({ id: targetId, name: options.title }).catch(() => undefined);
+        }
+      }
+    }
 
     if (nextGraph.nodes.length > 0) {
       setChatOpen(false);
@@ -723,7 +734,7 @@ function WorkflowEditorInner({ workflowId }: { workflowId?: string }) {
       setChatAttachmentImportStates(Object.fromEntries(imports.map(({ nodeId }) => [nodeId, { status: "pending" }])));
       void Promise.all(imports.map(({ nodeId, key }) => importChatAttachmentForNode(nodeId, key)));
     }
-  }, [setNodes, setEdges, importChatAttachmentForNode, fitView, readNodes, stopNodeReveal]);
+  }, [setNodes, setEdges, importChatAttachmentForNode, fitView, readNodes, stopNodeReveal, isDraft, setName, readWorkflowId, rename]);
 
   if (!me) {
     return (
