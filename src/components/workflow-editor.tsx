@@ -4,7 +4,7 @@ import { useAction, useMutation, useQuery } from "convex/react";
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Background,
   BackgroundVariant,
@@ -22,7 +22,8 @@ import {
   type OnSelectionChangeParams,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { AlignLeft, Braces, Camera, ChevronDown, ChevronUp, Hash, KeyRound, Maximize, Menu, Play, Plus, ScrollText, Search, SlidersHorizontal, Sparkles, Tag, Trash2, X, ZoomIn, ZoomOut } from "lucide-react";
+import { AlertCircle, AlignLeft, Camera, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Clock, ExternalLink, Eye, FileText, Hash, KeyRound, ListChecks, Maximize, Menu, Minus, Play, Plus, Search, SlidersHorizontal, Sparkles, Square, Tag, Trash2, Video, X, ZoomIn, ZoomOut } from "lucide-react";
+import { formatStepDurationText, summarizeRun, type StepEventSummary } from "@/lib/run-summary";
 import { WorkflowChatPanel } from "@/components/ai-chat/workflow-chat-panel";
 import { Button } from "@/components/ui/button";
 import { UserProfileMenu } from "@/components/user-profile-menu";
@@ -115,7 +116,17 @@ const inputTypeOptions: Array<{ type: CustomInputType; label: string; icon: type
 const fieldClass =
   "w-full rounded-md border border-border/60 bg-white/[0.04] px-3 py-2 text-[13px] text-foreground outline-none transition-colors placeholder:text-muted-foreground/70 focus:border-white/20 focus:bg-white/[0.06]";
 
-function CanvasToolbar({ onRun }: { onRun?: () => void }) {
+function CanvasToolbar({
+  onRun,
+  onCancel,
+  isRunning = false,
+  cancelling = false,
+}: {
+  onRun?: () => void;
+  onCancel?: () => void;
+  isRunning?: boolean;
+  cancelling?: boolean;
+}) {
   const { zoomIn, zoomOut, fitView } = useReactFlow();
   const zoom = useViewport().zoom;
   const buttonClass =
@@ -139,14 +150,26 @@ function CanvasToolbar({ onRun }: { onRun?: () => void }) {
         {onRun ? (
           <>
             <span className="mx-1 h-5 w-px bg-border" />
-            <button
-              type="button"
-              onClick={onRun}
-              className="inline-flex h-7 items-center gap-1.5 rounded-md bg-sky-600 px-2.5 text-xs font-medium text-white transition-colors hover:bg-sky-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400/70"
-            >
-              <Play className="size-3.5" />
-              Run
-            </button>
+            {isRunning ? (
+              <button
+                type="button"
+                onClick={onCancel}
+                disabled={cancelling}
+                className="inline-flex h-7 items-center gap-1.5 rounded-md bg-rose-600 px-2.5 text-xs font-medium text-white transition-[background-color,transform,opacity] duration-150 hover:bg-rose-500 active:scale-[0.97] disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400/70"
+              >
+                <Square className="size-3 fill-current" />
+                {cancelling ? "Stopping…" : "Cancel"}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onRun}
+                className="inline-flex h-7 items-center gap-1.5 rounded-md bg-sky-600 px-2.5 text-xs font-medium text-white transition-[background-color,transform] duration-150 hover:bg-sky-500 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400/70"
+              >
+                <Play className="size-3.5" />
+                Run
+              </button>
+            )}
           </>
         ) : null}
       </div>
@@ -174,6 +197,7 @@ function WorkflowEditorInner({ workflowId }: { workflowId?: string }) {
   const rename = useMutation(api.workflows.rename);
   const createWorkflow = useMutation(api.workflows.create);
   const startRun = useMutation(api.runEngine.start);
+  const cancelRun = useMutation(api.runEngine.cancel);
   const importChatAttachment = useAction(api.filesActions.importChatAttachment);
 
   // Draft mode (`/`) edits the persisted draft slot. Saved mode
@@ -237,15 +261,16 @@ function WorkflowEditorInner({ workflowId }: { workflowId?: string }) {
   const [nodeLibraryOpen, setNodeLibraryOpen] = useState(() => readNodeLibraryOpen());
   const nodeLibraryPanelRef = useRef<HTMLDivElement>(null);
   const [activeRunId, setActiveRunId] = useState<Id<"runs"> | null>(null);
-  const [runPanelOpen, setRunPanelOpen] = useState(false);
-  const [runError, setRunError] = useState<string | null>(null);
+  const [startingRun, setStartingRun] = useState(false);
+  const [cancellingRun, setCancellingRun] = useState(false);
   const [previewFile, setPreviewFile] = useState<PreviewTarget | null>(null);
   const openFilePreview = useCallback((file: PreviewTarget) => setPreviewFile(file), []);
   const runs = useQuery(api.runs.listForWorkflow, effectiveId ? { workflowId: effectiveId } : "skip");
-  // Default to latest run when opening the run panel.
+  // Default to latest run when displaying step status.
   const effectiveRunId = activeRunId ?? (runs && runs.length > 0 ? runs[0]._id : null);
+  const activeRun = runs?.find((r) => r._id === effectiveRunId);
+  const isRunning = startingRun || activeRun?.status === "queued" || activeRun?.status === "running";
   const steps = useQuery(api.runs.listSteps, effectiveRunId ? { runId: effectiveRunId } : "skip");
-  const activeRun = useQuery(api.runs.get, effectiveRunId ? { runId: effectiveRunId } : "skip");
 
   const signOut = async () => {
     await authClient.signOut();
@@ -465,26 +490,24 @@ function WorkflowEditorInner({ workflowId }: { workflowId?: string }) {
   }, [routeId, createWorkflow, bindWorkflow, ownerSubject]);
 
   const onRun = async () => {
-    setRunError(null);
     // Pre-run validation (node-level, actionable) before creating any run.
     const graph = getGraph();
     const parsed = workflowGraphSchema.safeParse(graph);
     if (!parsed.success) {
       const issue = parsed.error.issues[0];
       const path = issue?.path.length ? ` (${issue.path.join(".")})` : "";
-      setRunPanelOpen(false);
       setSaveState("error");
       setSaveError(`Invalid workflow graph${path}: ${issue?.message ?? "invalid graph"}`);
       return;
     }
     const issues = validateWorkflowForRun(parsed.data);
     if (issues.length > 0) {
-      setRunPanelOpen(false);
       setSaveState("error");
       setSaveError(issues[0].message);
       setSelectedNodeId(issues[0].nodeId);
       return;
     }
+    setStartingRun(true);
     // Persist the current graph so the server runs exactly what the user sees.
     try {
       const targetId = await ensureWorkflowId();
@@ -492,36 +515,34 @@ function WorkflowEditorInner({ workflowId }: { workflowId?: string }) {
       setSaveState("saved");
       setSaveError(null);
     } catch (error) {
-      setRunPanelOpen(false);
+      setStartingRun(false);
       setSaveState("error");
       setSaveError(error instanceof Error ? error.message : "Save failed");
       return;
     }
-    setRunPanelOpen(true);
     try {
       const workflowIdToRun = readWorkflowId();
       if (!workflowIdToRun) throw new Error("Workflow not saved");
       const runId = await startRun({ workflowId: workflowIdToRun });
       setActiveRunId(runId);
     } catch (error) {
-      setRunError(error instanceof Error ? error.message : "Run failed to start");
+      setSaveState("error");
+      setSaveError(error instanceof Error ? error.message : "Run failed to start");
+    } finally {
+      setStartingRun(false);
     }
   };
 
-  const [retrying, setRetrying] = useState(false);
-  const onRetry = async () => {
-    if (!effectiveRunId) return;
-    const workflowIdToRun = readWorkflowId();
-    if (!workflowIdToRun) return;
-    setRunError(null);
-    setRetrying(true);
+  const onCancelRun = async () => {
+    if (!effectiveRunId || cancellingRun) return;
+    setCancellingRun(true);
     try {
-      const runId = await startRun({ workflowId: workflowIdToRun });
-      setActiveRunId(runId);
+      await cancelRun({ runId: effectiveRunId });
     } catch (error) {
-      setRunError(error instanceof Error ? error.message : "Retry failed to start");
+      setSaveState("error");
+      setSaveError(error instanceof Error ? error.message : "Could not cancel run");
     } finally {
-      setRetrying(false);
+      setCancellingRun(false);
     }
   };
 
@@ -622,7 +643,7 @@ function WorkflowEditorInner({ workflowId }: { workflowId?: string }) {
               && currentData?.chatAttachmentImported === true;
             return {
               ...node,
-              data: { ...data, chatAttachmentImported: alreadyImported ? true : false } as WorkflowNodeData,
+              data: { ...data, chatAttachmentImported: alreadyImported ? true : false } as typeof node.data,
             };
           }),
         }
@@ -740,6 +761,18 @@ function WorkflowEditorInner({ workflowId }: { workflowId?: string }) {
     }
   }
 
+  const closeNodePanel = () => {
+    setSelectedNodeId(null);
+    setNodes(readNodes().map((n) => (n.selected ? { ...n, selected: false } : n)));
+  };
+
+  const deleteSelectedNode = () => {
+    if (!selectedNode) return;
+    setNodes(readNodes().filter((n) => n.id !== selectedNode.id));
+    setEdges(readEdges().filter((e) => e.source !== selectedNode.id && e.target !== selectedNode.id));
+    setSelectedNodeId(null);
+  };
+
   return (
     <main className="flex h-svh flex-col">
       <header className="flex h-12 shrink-0 items-center justify-between border-b border-border/70 px-5">
@@ -788,8 +821,6 @@ function WorkflowEditorInner({ workflowId }: { workflowId?: string }) {
             <Plus />
             <span className="hidden sm:inline">Add node</span>
           </Button>
-          {saveState === "saved" ? <span className="text-xs text-muted-foreground">Saved</span> : null}
-          {saveState === "error" && saveError ? <span className="max-w-xs truncate text-xs text-destructive" title={saveError}>{saveError}</span> : null}
           <Button variant="ghost" size="sm" data-ai-chatbot-trigger onClick={onAskAi} aria-label="Ask AI">
             <Sparkles className={cn(aiBusy && !chatOpen && "animate-pulse text-[#5893f8]")} />
             <span className="hidden sm:inline">{aiBusy && !chatOpen ? "Building…" : "Ask AI"}</span>
@@ -800,6 +831,29 @@ function WorkflowEditorInner({ workflowId }: { workflowId?: string }) {
           </Button>
         </div>
       </header>
+
+      {saveState === "error" && saveError ? (
+        <div
+          role="alert"
+          className="flex shrink-0 items-center justify-between gap-3 border-b border-rose-500/25 bg-rose-950/35 px-4 py-2 text-xs text-rose-200 animate-in fade-in slide-in-from-top-1 duration-150 motion-reduce:animate-none"
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <AlertCircle className="size-3.5 shrink-0 text-rose-400" />
+            <p className="min-w-0 leading-relaxed">{saveError}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setSaveState("idle");
+              setSaveError(null);
+            }}
+            aria-label="Dismiss error"
+            className="flex size-6 shrink-0 items-center justify-center rounded-md text-rose-300/80 transition-[background-color,color,transform] duration-100 hover:bg-rose-500/15 hover:text-rose-100 active:scale-[0.94] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400/50"
+          >
+            <X className="size-3.5" />
+          </button>
+        </div>
+      ) : null}
 
       <div className="flex min-h-0 flex-1">
         <FilePreviewContext.Provider value={openFilePreview}>
@@ -831,7 +885,12 @@ function WorkflowEditorInner({ workflowId }: { workflowId?: string }) {
             deleteKeyCode={["Backspace", "Delete"]}
           >
             <Background variant={BackgroundVariant.Dots} gap={14} size={1} />
-            <CanvasToolbar onRun={() => void onRun()} />
+            <CanvasToolbar
+              onRun={() => void onRun()}
+              onCancel={() => void onCancelRun()}
+              isRunning={isRunning}
+              cancelling={cancellingRun}
+            />
           </ReactFlow>
 
           {effectiveId ? (
@@ -850,17 +909,17 @@ function WorkflowEditorInner({ workflowId }: { workflowId?: string }) {
           {previewFile ? <FilePreviewModal file={previewFile} onClose={() => setPreviewFile(null)} /> : null}
         </div>
 
-        {runPanelOpen ? (
-          <RunPanel
-            run={activeRun}
-            steps={steps ?? []}
-            runs={runs ?? []}
-            runError={runError}
-            onSelectRun={(runId) => setActiveRunId(runId)}
-            onRetry={() => void onRetry()}
-            retrying={retrying}
-            onClose={() => setRunPanelOpen(false)}
-            onPreviewFile={(f) => setPreviewFile(f)}
+        {selectedNode && selectedNode.type === "output" ? (
+          <NodeResultsPanel
+            key={selectedNode.id}
+            node={selectedNode}
+            workflowId={effectiveId}
+            runId={effectiveRunId}
+            runStatus={activeRun?.status}
+            steps={steps}
+            onPreviewFile={openFilePreview}
+            onClose={closeNodePanel}
+            onDelete={deleteSelectedNode}
           />
         ) : selectedNode ? (
           <NodeConfigPanel
@@ -868,21 +927,12 @@ function WorkflowEditorInner({ workflowId }: { workflowId?: string }) {
             node={selectedNode}
             workflowId={effectiveId}
             ensureWorkflowId={ensureWorkflowId}
-            latestRunId={effectiveRunId}
-            latestStep={steps?.find((s) => s.nodeId === selectedNode.id)}
             chatAttachmentImportState={chatAttachmentImportStates[selectedNode.id]}
             onRetryChatAttachmentImport={importChatAttachmentForNode}
             onPreviewFile={openFilePreview}
             onChange={updateSelected}
-            onClose={() => {
-              setSelectedNodeId(null);
-              setNodes(readNodes().map((n) => (n.selected ? { ...n, selected: false } : n)));
-            }}
-            onDelete={() => {
-              setNodes(readNodes().filter((n) => n.id !== selectedNode.id));
-              setEdges(readEdges().filter((e) => e.source !== selectedNode.id && e.target !== selectedNode.id));
-              setSelectedNodeId(null);
-            }}
+            onClose={closeNodePanel}
+            onDelete={deleteSelectedNode}
           />
         ) : null}
         </FilePreviewContext.Provider>
@@ -891,64 +941,66 @@ function WorkflowEditorInner({ workflowId }: { workflowId?: string }) {
   );
 }
 
-function StepFileChip({ file, onPreview }: { file: { fileId: Id<"files">; name: string }; onPreview: (f: { fileId: Id<"files">; name: string }) => void }) {
-  return (
-    <button
-      type="button"
-      onClick={() => onPreview(file)}
-      className="mt-2 flex w-full items-center gap-2 rounded-md border border-white/[0.08] bg-white/[0.03] px-2.5 py-2 text-left transition-[background-color,border-color] duration-100 hover:border-white/[0.16] hover:bg-white/[0.05]"
-      title={`Preview ${file.name}`}
-    >
-      <FileTypeIcon fileName={file.name} size={22} />
-      <span className="min-w-0 flex-1 truncate text-[11px] font-medium text-foreground/90">{file.name}</span>
-    </button>
-  );
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function ProcessFileOutputPreview({
+function ProcessFileResultFiles({
   workflowId,
   nodeId,
+  label,
   onPreviewFile,
 }: {
   workflowId: string;
   nodeId: string;
+  label: string;
   onPreviewFile?: (file: PreviewTarget) => void;
 }) {
   const fileRecord = useQuery(api.files.listForNode, {
     workflowId: workflowId as Id<"workflows">,
     nodeId,
   });
-  if (!fileRecord || fileRecord.latest.status !== "uploaded") return null;
-  return (
-    <div className="border-t border-border/70 px-4 py-4">
-      <span className="text-xs font-medium text-muted-foreground">Output</span>
-      <button
-        type="button"
-        onClick={() => onPreviewFile?.({ fileId: fileRecord.fileId, name: fileRecord.name })}
-        className="mt-2 flex w-full items-center gap-2.5 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2.5 py-2 text-left transition-[background-color,border-color] duration-100 hover:border-white/[0.16] hover:bg-white/[0.05]"
-        title="Preview output"
-      >
-        <FileTypeIcon fileName={fileRecord.name} mimeType={fileRecord.latest.mimeType} size={28} />
-        <div className="min-w-0 flex-1">
-          <p className="truncate text-[12px] font-medium text-foreground">{fileRecord.name}</p>
-          <p className="mt-0.5 text-[11px] text-muted-foreground">v{fileRecord.latest.version}</p>
+
+  if (fileRecord === undefined) {
+    return (
+      <div className="flex items-center gap-3 rounded-lg border border-border/60 bg-white/[0.02] p-3 animate-pulse motion-reduce:animate-none">
+        <div className="size-8 shrink-0 rounded-md bg-white/[0.06]" />
+        <div className="min-w-0 flex-1 space-y-1.5">
+          <div className="h-3.5 w-2/3 rounded bg-white/[0.07]" />
+          <div className="h-3 w-1/3 rounded bg-white/[0.05]" />
         </div>
-      </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex flex-col gap-2">
+      <p className="truncate text-[12px] font-medium text-muted-foreground">{label}</p>
+      {fileRecord && fileRecord.latest.status === "uploaded" ? (
+        <button
+          type="button"
+          onClick={() => onPreviewFile?.({ fileId: fileRecord.fileId, name: fileRecord.name })}
+          className="group flex w-full items-center gap-3 rounded-lg border border-white/[0.08] bg-white/[0.025] px-3 py-2.5 text-left transition-[background-color,border-color] duration-150 hover:border-white/[0.16] hover:bg-white/[0.05] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+          title="Preview output file"
+        >
+          <FileTypeIcon fileName={fileRecord.name} mimeType={fileRecord.latest.mimeType} size={30} />
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-[13px] font-medium text-foreground">{fileRecord.name}</p>
+            <p className="mt-0.5 text-[12px] tabular-nums text-muted-foreground">
+              {formatFileSize(fileRecord.latest.size)} · v{fileRecord.latest.version}
+            </p>
+          </div>
+          <Eye className="size-4 shrink-0 text-muted-foreground/60 transition-colors group-hover:text-foreground" strokeWidth={1.75} />
+        </button>
+      ) : (
+        <div className="rounded-lg border border-dashed border-border/60 bg-white/[0.015] px-3 py-2.5 text-[12px] text-muted-foreground">
+          {fileRecord?.latest.status === "pending" ? "File upload in progress…" : "No output file was produced."}
+        </div>
+      )}
     </div>
   );
-}
-
-function statusBadge(status: string) {
-  const styles: Record<string, string> = {
-    queued: "bg-slate-100 text-slate-600",
-    running: "bg-amber-50 text-amber-700",
-    awaiting_approval: "bg-violet-100 text-violet-800",
-    succeeded: "bg-emerald-50 text-emerald-700",
-    failed: "bg-red-50 text-red-700",
-    rejected: "bg-rose-100 text-rose-800",
-    skipped: "bg-slate-100 text-slate-500",
-  };
-  return <span className={cn("inline-flex rounded-full px-2 py-0.5 text-[10px] font-medium", styles[status] ?? styles.queued)}>{status.replace(/_/g, " ")}</span>;
 }
 
 type StepArtifacts = {
@@ -965,30 +1017,177 @@ type RunStepSummary = {
   nodeId: string;
   nodeType: string;
   label: string;
+  order: number;
   status: string;
   logs: string[];
   output?: unknown;
   error?: string;
   artifacts?: StepArtifacts;
   attempts: number;
+  startedAt?: number;
+  finishedAt?: number;
 };
 
-type NodePanelTab = "config" | "output" | "logs" | "screenshot";
+const configPanelTabs = [{ id: "config", label: "Config", icon: SlidersHorizontal }] as const;
 
-function tabsForNodeType(type: WorkflowNodeType): Array<{ id: NodePanelTab; label: string; icon: typeof SlidersHorizontal }> {
-  const tabs: Array<{ id: NodePanelTab; label: string; icon: typeof SlidersHorizontal }> = [
-    { id: "config", label: "Config", icon: SlidersHorizontal },
-  ];
-  if (isGoalBearingType(type)) {
-    tabs.push({ id: "output", label: "Output", icon: Braces });
-  }
-  tabs.push({ id: "logs", label: "Logs", icon: ScrollText });
-  if (type === "browser-task") {
-    tabs.push({ id: "screenshot", label: "Screenshot", icon: Camera });
-  }
-  return tabs;
-}
+const resultPanelTabs = [
+  { id: "results", label: "Summary", icon: ListChecks },
+  { id: "screenshots", label: "Screenshots", icon: Camera },
+  { id: "recordings", label: "Recordings", icon: Video },
+  { id: "files", label: "Files", icon: FileText },
+] as const;
 // carry inline data URLs.
+type CachedUrl = { url: string | null; expiresAt: number };
+const screenshotUrlCache = new Map<string, CachedUrl>();
+const screenshotInflight = new Map<string, Promise<string | null>>();
+const recordingUrlCache = new Map<string, CachedUrl>();
+const recordingInflight = new Map<string, Promise<string | null>>();
+const SCREENSHOT_URL_TTL_MS = 50 * 60 * 1000;
+const RECORDING_URL_FALLBACK_TTL_MS = 5 * 60 * 1000;
+const RECORDING_URL_MISS_TTL_MS = 30 * 1000;
+
+function readFreshCachedUrl(cache: Map<string, CachedUrl>, key: string, now = Date.now()): CachedUrl | null {
+  const cached = cache.get(key);
+  if (!cached) return null;
+  if (cached.expiresAt <= now) {
+    cache.delete(key);
+    return null;
+  }
+  return cached;
+}
+
+function peekFreshCachedUrl(cache: Map<string, CachedUrl>, key: string): CachedUrl | null {
+  const cached = cache.get(key);
+  if (!cached) return null;
+  // Expiry is enforced when (re)fetching; avoid impure Date.now() during render.
+  return cached;
+}
+
+function presignedUrlExpiresAt(url: string, fallbackMs: number): number {
+  try {
+    const parsed = new URL(url);
+    const amzDate = parsed.searchParams.get("X-Amz-Date");
+    const amzExpires = parsed.searchParams.get("X-Amz-Expires");
+    if (amzDate && amzExpires) {
+      const match = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/.exec(amzDate);
+      if (match) {
+        const issued = Date.UTC(
+          Number(match[1]),
+          Number(match[2]) - 1,
+          Number(match[3]),
+          Number(match[4]),
+          Number(match[5]),
+          Number(match[6]),
+        );
+        return issued + Number(amzExpires) * 1000 - 30_000;
+      }
+    }
+    const expires = parsed.searchParams.get("Expires");
+    if (expires && /^\d+$/.test(expires)) {
+      return Number(expires) * 1000 - 30_000;
+    }
+  } catch {
+    // fall back to a conservative TTL
+  }
+  return Date.now() + fallbackMs;
+}
+
+function StepRecordingCard({
+  runId,
+  nodeId,
+  label,
+  duration,
+}: {
+  runId: Id<"runs">;
+  nodeId: string;
+  label: string;
+  duration: string | null;
+}) {
+  const getRecordingUrl = useAction(api.runRecordings.getRecordingUrl);
+  const requestKey = `${runId}:${nodeId}`;
+  const [, setVersion] = useState(0);
+  const active = peekFreshCachedUrl(recordingUrlCache, requestKey);
+  const loading = !active;
+
+  useEffect(() => {
+    if (readFreshCachedUrl(recordingUrlCache, requestKey)) return;
+    let alive = true;
+    const promise = recordingInflight.get(requestKey) ?? (async () => {
+      try {
+        return await getRecordingUrl({ runId, nodeId });
+      } catch {
+        return null;
+      } finally {
+        recordingInflight.delete(requestKey);
+      }
+    })();
+    if (!recordingInflight.has(requestKey)) recordingInflight.set(requestKey, promise);
+    void promise.then((url) => {
+      const entry: CachedUrl = {
+        url,
+        expiresAt: url
+          ? presignedUrlExpiresAt(url, RECORDING_URL_FALLBACK_TTL_MS)
+          : Date.now() + RECORDING_URL_MISS_TTL_MS,
+      };
+      recordingUrlCache.set(requestKey, entry);
+      if (alive) setVersion((v) => v + 1);
+    });
+    return () => { alive = false; };
+  }, [requestKey, runId, nodeId, getRecordingUrl]);
+
+  const url = active?.url ?? null;
+
+  if (loading) {
+    return (
+      <div className="flex items-center gap-3 rounded-lg bg-white/[0.03] px-3 py-2.5 animate-pulse motion-reduce:animate-none">
+        <div className="size-7 shrink-0 rounded-md bg-white/[0.08]" />
+        <div className="min-w-0 flex-1 space-y-1.5">
+          <div className="h-3.5 w-2/3 rounded bg-white/[0.08]" />
+          <div className="h-3 w-1/3 rounded bg-white/[0.05]" />
+        </div>
+      </div>
+    );
+  }
+
+  if (!url) {
+    return (
+      <div className="flex items-center gap-3 rounded-lg bg-white/[0.03] px-3 py-2.5">
+        <RecordingFileIcon className="size-7 shrink-0" />
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-[13px] font-medium text-foreground">{label}</p>
+          <p className="mt-0.5 text-[12px] text-muted-foreground">Recording unavailable</p>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <a
+      href={url}
+      target="_blank"
+      rel="noreferrer"
+      className="group flex items-center gap-3 rounded-lg bg-white/[0.03] px-3 py-2.5 transition-colors duration-150 hover:bg-white/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+    >
+      <RecordingFileIcon className="size-7 shrink-0" />
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-[13px] font-medium text-foreground">{label}</p>
+        <p className="mt-0.5 text-[12px] text-muted-foreground">
+          {duration ? `Session recording · ${duration}` : "Session recording"}
+        </p>
+      </div>
+      <span className="flex size-7 shrink-0 items-center justify-center rounded-full text-muted-foreground/70 transition-colors group-hover:bg-white/[0.1] group-hover:text-foreground">
+        <ExternalLink className="size-3.5" strokeWidth={1.75} />
+      </span>
+    </a>
+  );
+}
+
+function ScreenshotSkeleton() {
+  return (
+    <div className="aspect-[16/10] w-full rounded-lg border border-white/[0.06] bg-white/[0.06] animate-pulse motion-reduce:animate-none" />
+  );
+}
+
 function StepScreenshot({ runId, nodeId, label, legacyUrl }: {
   runId: Id<"runs">;
   nodeId: string;
@@ -996,168 +1195,126 @@ function StepScreenshot({ runId, nodeId, label, legacyUrl }: {
   legacyUrl?: string | null;
 }) {
   const getScreenshotUrl = useAction(api.runScreenshots.getScreenshotUrl);
-  const [url, setUrl] = useState<string | null>(null);
-  useEffect(() => {
-    let alive = true;
-    void getScreenshotUrl({ runId, nodeId })
-      .then((u) => { if (alive) setUrl(u ?? null); })
-      .catch(() => { if (alive) setUrl(null); });
-    return () => { alive = false; };
-  }, [runId, nodeId, getScreenshotUrl]);
-  const src = url ?? (legacyUrl && legacyUrl.startsWith("data:") ? legacyUrl : null);
-  if (!src) return null;
-  return (
-    <div className="mt-2">
-      <p className="mb-1 text-[10px] font-medium text-muted-foreground">Last screenshot</p>
-      <img src={src} alt={`Screenshot for ${label}`} className="w-full rounded border border-border/70 bg-slate-50" />
-    </div>
-  );
-}
+  const requestKey = `${runId}:${nodeId}`;
+  const [, setVersion] = useState(0);
+  const active = peekFreshCachedUrl(screenshotUrlCache, requestKey);
+  const [imageLoaded, setImageLoaded] = useState(false);
+  const [lightboxOpen, setLightboxOpen] = useState(false);
+  const url = active?.url ?? null;
+  const loading = !active && !(legacyUrl && legacyUrl.startsWith("data:"));
 
-function RunPanel({
-  run,
-  steps,
-  runs,
-  runError,
-  onSelectRun,
-  onRetry,
-  retrying,
-  onClose,
-  onPreviewFile,
-}: {
-  run: { _id: Id<"runs">; status: string; error?: string; createdAt: number; finishedAt?: number } | null | undefined;
-  steps: RunStepSummary[];
-  runs: Array<{ _id: Id<"runs">; status: string; createdAt: number }>;
-  runError: string | null;
-  onSelectRun: (id: Id<"runs">) => void;
-  onRetry: () => void;
-  retrying: boolean;
-  onClose: () => void;
-  onPreviewFile: (f: { fileId: Id<"files">; name: string }) => void;
-}) {
-  const resolveApproval = useMutation(api.runEngine.resolveApproval);
-  const [resolving, setResolving] = useState<string | null>(null);
-  return (
-    <aside className="flex w-[22rem] shrink-0 flex-col overflow-hidden border-l border-border bg-[#141414] animate-in slide-in-from-right-4 fade-in duration-200 motion-reduce:animate-none">
-      <div className="flex items-center justify-between border-b border-border/70 px-4 py-3">
-        <div>
-          <p className="text-sm font-semibold tracking-[-0.01em] text-foreground">Run</p>
-          <p className="text-[11px] text-muted-foreground">
-            {run ? <>Status: {statusBadge(run.status)}</> : "No run selected"}
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          {run?.status === "failed" ? (
-            <button
-              type="button"
-              onClick={onRetry}
-              disabled={retrying}
-              className="rounded-md border border-border bg-white/[0.04] px-2.5 py-1 text-xs font-medium text-foreground transition-[background-color,transform] duration-100 hover:bg-white/[0.08] active:scale-[0.97] disabled:opacity-50"
-            >
-              {retrying ? "Retrying…" : "Retry"}
-            </button>
-          ) : null}
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-md p-1 text-muted-foreground transition-[background-color,color,transform] duration-100 hover:bg-white/[0.06] hover:text-foreground active:scale-[0.95]"
-            aria-label="Close run panel"
-          >
-            <X className="size-4" />
-          </button>
-        </div>
+  useEffect(() => {
+    if (readFreshCachedUrl(screenshotUrlCache, requestKey)) return;
+    let alive = true;
+    const promise = screenshotInflight.get(requestKey) ?? (async () => {
+      try {
+        return await getScreenshotUrl({ runId, nodeId });
+      } catch {
+        return null;
+      } finally {
+        screenshotInflight.delete(requestKey);
+      }
+    })();
+    if (!screenshotInflight.has(requestKey)) screenshotInflight.set(requestKey, promise);
+    void promise.then((resolvedUrl) => {
+      const entry: CachedUrl = {
+        url: resolvedUrl,
+        expiresAt: Date.now() + SCREENSHOT_URL_TTL_MS,
+      };
+      screenshotUrlCache.set(requestKey, entry);
+      if (alive) {
+        setImageLoaded(false);
+        setVersion((v) => v + 1);
+      }
+    });
+    return () => { alive = false; };
+  }, [requestKey, runId, nodeId, getScreenshotUrl]);
+
+  useEffect(() => {
+    if (!lightboxOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setLightboxOpen(false);
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [lightboxOpen]);
+
+  const src = url ?? (legacyUrl && legacyUrl.startsWith("data:") ? legacyUrl : null);
+
+  if (loading && !src) {
+    return <ScreenshotSkeleton />;
+  }
+
+  if (!src) {
+    return (
+      <div className="flex aspect-[16/10] w-full items-center justify-center rounded-lg border border-dashed border-border/60 bg-white/[0.015] text-[12px] text-muted-foreground">
+        Screenshot unavailable
       </div>
-      {runs.length > 1 ? (
-        <div className="border-b border-border/70 px-4 py-2">
-          <select
-            className="w-full rounded-md border border-border/70 bg-white/[0.04] px-2 py-1.5 text-xs text-foreground outline-none focus:border-border"
-            value={run?._id ?? ""}
-            onChange={(e) => onSelectRun(e.target.value as Id<"runs">)}
+    );
+  }
+
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => setLightboxOpen(true)}
+        className="group relative block aspect-[16/10] w-full overflow-hidden rounded-lg border border-white/[0.08] bg-[#0c0c0e] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+        title="Expand screenshot"
+      >
+        {!imageLoaded ? (
+          <div className="absolute inset-0 bg-white/[0.06] animate-pulse motion-reduce:animate-none" />
+        ) : null}
+        <img
+          src={src}
+          alt={`Screenshot for ${label}`}
+          onLoad={() => setImageLoaded(true)}
+          className={cn(
+            "size-full object-cover object-top transition-[opacity,transform] duration-200 group-hover:scale-[1.02]",
+            imageLoaded ? "opacity-100" : "opacity-0",
+          )}
+        />
+        {imageLoaded ? (
+          <span className="pointer-events-none absolute right-2 bottom-2 flex items-center gap-1 rounded-[3px] border border-white/[0.14] bg-black/75 px-2 py-1 text-[11px] font-medium text-white opacity-0 backdrop-blur-sm transition-opacity group-hover:opacity-100">
+            <Maximize className="size-3" />
+            <span>Expand</span>
+          </span>
+        ) : null}
+      </button>
+
+      {lightboxOpen ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Screenshot for ${label}`}
+          onClick={() => setLightboxOpen(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-6 backdrop-blur-sm"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative flex max-h-[90vh] max-w-[90vw] flex-col overflow-hidden rounded-xl border border-white/[0.12] bg-[#141414] shadow-2xl"
           >
-            {runs.map((r) => (
-              <option key={r._id} value={r._id}>
-                {new Date(r.createdAt).toLocaleTimeString()} · {r.status}
-              </option>
-            ))}
-          </select>
+            <div className="flex items-center justify-between gap-4 border-b border-border/60 px-4 py-2.5">
+              <p className="truncate text-[13px] font-semibold text-foreground">{label}</p>
+              <button
+                type="button"
+                onClick={() => setLightboxOpen(false)}
+                aria-label="Close screenshot"
+                className="flex size-7 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-white/[0.08] hover:text-foreground"
+              >
+                <X className="size-4" />
+              </button>
+            </div>
+            <div className="overflow-auto bg-[#0c0c0e] p-2">
+              <img
+                src={src}
+                alt={`Screenshot for ${label}`}
+                className="max-h-[calc(90vh-4rem)] w-auto rounded object-contain"
+              />
+            </div>
+          </div>
         </div>
       ) : null}
-      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
-        {runError ? <p className="mb-3 rounded-md bg-red-500/10 px-3 py-2 text-xs text-red-300">{runError}</p> : null}
-        {run?.error ? <p className="mb-3 rounded-md bg-red-500/10 px-3 py-2 text-xs text-red-300">{run.error}</p> : null}
-        <div className="space-y-3">
-          {steps.map((step) => (
-            <div key={step._id} className="rounded-lg border border-border/70 bg-white/[0.03] p-3">
-              <div className="flex items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <p className="truncate text-xs font-medium text-foreground">{step.label}</p>
-                  <p className="text-[10px] text-muted-foreground">
-                    {step.nodeType}
-                    {step.attempts > 1 ? ` · ${step.attempts} attempts` : ""}
-                    {step.logs.some((l) => l.startsWith("Placeholder:")) ? " · placeholder" : ""}
-                  </p>
-                </div>
-                {statusBadge(step.status)}
-              </div>
-              {step.logs.length > 0 ? (
-                <div className="mt-2 space-y-1">
-                  {step.logs.map((log, i) => (
-                    <p key={i} className="font-mono text-[10px] leading-relaxed text-muted-foreground">{log}</p>
-                  ))}
-                </div>
-              ) : null}
-              {step.output !== undefined ? (
-                <pre className="mt-2 max-h-28 overflow-auto rounded bg-white/[0.04] p-2 text-[10px] text-slate-300">{JSON.stringify(step.output, null, 2)}</pre>
-              ) : null}
-              {step.output && typeof step.output === "object" && "file" in (step.output as Record<string, unknown>) ? (
-                <StepFileChip
-                  file={(step.output as { file: { fileId: Id<"files">; name: string } }).file}
-                  onPreview={onPreviewFile}
-                />
-              ) : null}
-              {step.artifacts && (step.artifacts.screenshotKey || step.artifacts.lastScreenshotUrl) ? (
-                <StepScreenshot runId={run!._id} nodeId={step.nodeId} label={step.label} legacyUrl={step.artifacts.lastScreenshotUrl} />
-              ) : null}
-              {step.artifacts?.recordingUrl ? (
-                <a href={step.artifacts.recordingUrl} target="_blank" rel="noreferrer" className="mt-2 inline-block text-[10px] font-medium text-blue-700 underline underline-offset-2">
-                  Open recording
-                </a>
-              ) : null}
-              {step.error ? <p className="mt-2 text-[10px] text-red-600">{step.error}</p> : null}
-              {step.status === "awaiting_approval" && run ? (
-                <div className="mt-3 flex items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={resolving === step.nodeId}
-                    onClick={async () => {
-                      setResolving(step.nodeId);
-                      try { await resolveApproval({ runId: run._id, nodeId: step.nodeId, approved: true }); } finally { setResolving(null); }
-                    }}
-                    className="rounded-md bg-emerald-600 px-2.5 py-1.5 text-[11px] font-medium text-white disabled:opacity-60"
-                  >
-                    {resolving === step.nodeId ? "Working…" : "Approve"}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={resolving === step.nodeId}
-                    onClick={async () => {
-                      const reason = window.prompt("Reason for rejection (optional):") ?? undefined;
-                      setResolving(step.nodeId);
-                      try { await resolveApproval({ runId: run._id, nodeId: step.nodeId, approved: false, note: reason || undefined }); } finally { setResolving(null); }
-                    }}
-                    className="rounded-md border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] font-medium text-rose-700 disabled:opacity-60"
-                  >
-                    Reject
-                  </button>
-                </div>
-              ) : null}
-            </div>
-          ))}
-          {run && steps.length === 0 ? <p className="text-xs text-muted-foreground">Waiting for steps…</p> : null}
-          {!run ? <p className="text-xs text-muted-foreground">Press Run to execute this workflow.</p> : null}
-        </div>
-      </div>
-    </aside>
+    </>
   );
 }
 
@@ -1432,8 +1589,6 @@ function NodeConfigPanel({
   node,
   workflowId,
   ensureWorkflowId,
-  latestRunId,
-  latestStep,
   chatAttachmentImportState,
   onRetryChatAttachmentImport,
   onChange,
@@ -1444,8 +1599,6 @@ function NodeConfigPanel({
   node: RFNode;
   workflowId?: string;
   ensureWorkflowId?: () => Promise<string>;
-  latestRunId?: Id<"runs"> | null;
-  latestStep?: RunStepSummary;
   chatAttachmentImportState?: ChatAttachmentImportState;
   onRetryChatAttachmentImport: (nodeId: string, chatAttachmentKey: string) => Promise<void>;
   onChange: (updater: (data: WorkflowNodeData) => WorkflowNodeData) => void;
@@ -1466,9 +1619,9 @@ function NodeConfigPanel({
   const isInputNode = nodeType === "input";
   const isTrigger = nodeType === "trigger";
   const supportsCustomInputs = isInputNode;
-  const inputs = (data.inputs ?? []) as CustomInput[];
-  const tabs = useMemo(() => tabsForNodeType(nodeType), [nodeType]);
-  const [activeTab, setActiveTab] = useState<NodePanelTab>("config");
+  const inputs = ((data as { inputs?: CustomInput[] }).inputs ?? []) as CustomInput[];
+  const tabs = configPanelTabs;
+  const [activeTab, setActiveTab] = useState<string>("config");
   const [collapsedInputs, setCollapsedInputs] = useState<Record<string, boolean>>({});
 
   const setField = (patch: Partial<WorkflowNodeData & { goal: string; allowedOrigins: string; triggerKind: "manual" | "schedule" }>) => {
@@ -1743,84 +1896,537 @@ function NodeConfigPanel({
           </>
         ) : null}
 
-        {activeTab === "output" ? (
-          <div className="flex flex-col gap-3">
-            {nodeType === "process-file" && workflowId ? (
-              <ProcessFileOutputPreview workflowId={workflowId} nodeId={node.id} onPreviewFile={onPreviewFile} />
-            ) : null}
-            {latestStep?.output !== undefined ? (
-              <>
-                {latestStep.output && typeof latestStep.output === "object" && "file" in (latestStep.output as Record<string, unknown>) && onPreviewFile ? (
-                  <StepFileChip
-                    file={(latestStep.output as { file: { fileId: Id<"files">; name: string } }).file}
-                    onPreview={onPreviewFile}
-                  />
-                ) : null}
-                <pre className="max-h-96 overflow-auto rounded-lg border border-border/60 bg-white/[0.03] p-3 font-mono text-[11px] leading-relaxed text-slate-300">
-                  {JSON.stringify(latestStep.output, null, 2)}
-                </pre>
-              </>
-            ) : nodeType !== "process-file" ? (
-              <p className="text-xs text-muted-foreground">No output recorded yet. Run the workflow to inspect output.</p>
-            ) : null}
+      </div>
+
+      <div className="border-t border-border/60 px-4 py-3">
+        <button
+          type="button"
+          onClick={onDelete}
+          aria-label="Delete node"
+          className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-red-600 px-3 py-2 text-xs font-medium text-white transition-[background-color,transform] duration-100 hover:bg-red-500 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400/60"
+        >
+          <Trash2 className="size-3.5 shrink-0" strokeWidth={1.75} />
+          <span>Delete</span>
+        </button>
+      </div>
+    </aside>
+  );
+}
+
+const SUMMARY_PREVIEW_LIMIT = 180;
+
+function previewText(text: string, expanded: boolean): string {
+  if (expanded || text.length <= SUMMARY_PREVIEW_LIMIT) return text;
+  return `${text.slice(0, SUMMARY_PREVIEW_LIMIT).trimEnd()}…`;
+}
+
+function RunEventRow({
+  event,
+  isLast,
+}: {
+  event: StepEventSummary;
+  isLast: boolean;
+}) {
+  const [logsOpen, setLogsOpen] = useState(false);
+  const [textExpanded, setTextExpanded] = useState(false);
+  const hasLongText =
+    event.summary.length > SUMMARY_PREVIEW_LIMIT ||
+    (event.errorDetail?.length ?? 0) > SUMMARY_PREVIEW_LIMIT;
+  const hasLogs = event.logs.length > 0;
+
+  const icon =
+    event.outcome === "succeeded" ? (
+      <span className="flex size-4 items-center justify-center rounded-full bg-emerald-500 text-[#0c0c0e]">
+        <Check className="size-2.5" strokeWidth={3} />
+      </span>
+    ) : event.outcome === "failed" ? (
+      <span className="flex size-4 items-center justify-center rounded-full bg-red-500 text-[#0c0c0e]">
+        <X className="size-2.5" strokeWidth={3} />
+      </span>
+    ) : event.outcome === "skipped" ? (
+      <span className="flex size-4 items-center justify-center rounded-full bg-amber-500 text-[#0c0c0e]">
+        <Minus className="size-2.5" strokeWidth={3} />
+      </span>
+    ) : (
+      <span className="flex size-4 items-center justify-center rounded-full bg-sky-500 text-[#0c0c0e]">
+        <Clock className="size-2.5" strokeWidth={2.5} />
+      </span>
+    );
+
+  return (
+    <li className="relative flex gap-3 pb-4 last:pb-0">
+      {!isLast ? (
+        <span
+          aria-hidden="true"
+          className="absolute left-[7.5px] top-5 bottom-0 w-px bg-border/60"
+        />
+      ) : null}
+      <div className="relative mt-0.5 flex size-4 shrink-0 items-center justify-center bg-[#141414]">
+        {icon}
+      </div>
+      <div className="min-w-0 flex-1">
+        <div className="flex items-baseline justify-between gap-2">
+          <span className="min-w-0 truncate text-[13px] font-semibold text-foreground">
+            {event.label}
+          </span>
+          {event.durationText ? (
+            <span className="shrink-0 text-[12px] tabular-nums text-muted-foreground/80">
+              {event.durationText}
+            </span>
+          ) : null}
+        </div>
+
+        {event.summary ? (
+          <p className="mt-1 whitespace-pre-wrap text-[13px] leading-relaxed text-foreground/85">
+            {previewText(event.summary, textExpanded)}
+          </p>
+        ) : null}
+
+        {event.errorDetail ? (
+          <div className="mt-1.5 rounded-md border border-red-500/25 bg-red-500/[0.08] px-3 py-2">
+            <p className="whitespace-pre-wrap text-[13px] leading-relaxed text-red-200">
+              {previewText(event.errorDetail, textExpanded)}
+            </p>
           </div>
         ) : null}
 
-        {activeTab === "logs" ? (
-          <div className="flex flex-col gap-3">
-            {latestStep ? (
-              <>
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-muted-foreground">Latest run</span>
-                  {statusBadge(latestStep.status)}
-                </div>
-                {latestStep.error ? (
-                  <p className="rounded-lg border border-red-500/20 bg-red-500/10 px-3 py-2 text-xs text-red-300">
-                    {latestStep.error}
-                  </p>
-                ) : null}
-                {latestStep.logs.length > 0 ? (
-                  <div className="space-y-1.5 rounded-lg border border-border/60 bg-white/[0.025] p-3">
-                    {latestStep.logs.map((log, i) => (
-                      <p key={i} className="font-mono text-[11px] leading-relaxed text-muted-foreground">
-                        {log}
-                      </p>
-                    ))}
-                  </div>
-                ) : (
-                  <p className="text-xs text-muted-foreground">No logs recorded for this step.</p>
+        {hasLogs || hasLongText ? (
+          <div className="mt-2">
+            <div className="flex items-center justify-between gap-2">
+              {hasLogs ? (
+                <button
+                  type="button"
+                  onClick={() => setLogsOpen((prev) => !prev)}
+                  className="inline-flex items-center gap-1 text-[12px] font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                >
+                  {logsOpen ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}
+                  <span>{logsOpen ? "Hide details" : `Details (${event.logs.length})`}</span>
+                </button>
+              ) : (
+                <span />
+              )}
+              {hasLongText ? (
+                <button
+                  type="button"
+                  onClick={() => setTextExpanded((prev) => !prev)}
+                  className="text-[12px] font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                >
+                  {textExpanded ? "Show less" : "Read more"}
+                </button>
+              ) : null}
+            </div>
+            {hasLogs && logsOpen ? (
+              <ul className="mt-2 flex flex-col gap-1.5 border-l border-border/60 pl-3">
+                {event.logs.map((line, index) => (
+                  <li key={index} className="whitespace-pre-wrap text-[12px] leading-relaxed text-foreground/75">
+                    {line}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+    </li>
+  );
+}
+
+function RecordingFileIcon({ className }: { className?: string }) {
+  const clipId = useId();
+  return (
+    <svg width={30} height={30} fill="none" viewBox="0 0 40 40" className={className} aria-hidden="true">
+      <path
+        fill="#fff"
+        stroke="#D5D7DA"
+        strokeWidth={1.5}
+        d="M4.75 4A3.25 3.25 0 0 1 8 .75h16c.121 0 .238.048.323.134l10.793 10.793a.46.46 0 0 1 .134.323v24A3.25 3.25 0 0 1 32 39.25H8A3.25 3.25 0 0 1 4.75 36z"
+      />
+      <path stroke="#D5D7DA" strokeWidth={1.5} d="M24 .5V8a4 4 0 0 0 4 4h7.5" />
+      <g clipPath={`url(#${clipId})`}>
+        <path fill="#155EEF" d="M20 31.5a7.5 7.5 0 1 0 0-15 7.5 7.5 0 0 0 0 15" />
+        <path
+          fill="#fff"
+          d="M18.125 21.724c0-.358 0-.537.075-.637a.38.38 0 0 1 .273-.15c.125-.008.275.089.576.282l3.54 2.276c.262.168.393.252.438.359a.37.37 0 0 1 0 .292c-.045.107-.176.19-.437.359l-3.54 2.276c-.302.193-.452.29-.577.281a.38.38 0 0 1-.273-.15c-.075-.1-.075-.278-.075-.636z"
+        />
+      </g>
+      <defs>
+        <clipPath id={clipId}>
+          <path fill="#fff" d="M11 15h18v18H11z" />
+        </clipPath>
+      </defs>
+    </svg>
+  );
+}
+
+function MultipleFilesIllustration() {
+  return (
+    <div className="group relative flex h-16 w-24 items-center justify-center" aria-hidden="true">
+      {/* Left back sheet */}
+      <div className="absolute left-2 top-2 h-12 w-10 -rotate-12 rounded-md border border-white/[0.12] bg-[#1d1e22] p-1.5 shadow-sm transition-transform duration-300 ease-out group-hover:-translate-x-1.5 group-hover:-rotate-[16deg] motion-reduce:transition-none">
+        <div className="h-1 w-5 rounded-full bg-white/[0.15]" />
+        <div className="mt-1.5 h-1 w-6 rounded-full bg-white/[0.08]" />
+        <div className="mt-1 h-1 w-4 rounded-full bg-white/[0.08]" />
+      </div>
+      {/* Right back sheet */}
+      <div className="absolute right-2 top-2 h-12 w-10 rotate-12 rounded-md border border-white/[0.12] bg-[#1d1e22] p-1.5 shadow-sm transition-transform duration-300 ease-out group-hover:translate-x-1.5 group-hover:rotate-[16deg] motion-reduce:transition-none">
+        <div className="h-1 w-5 rounded-full bg-white/[0.15]" />
+        <div className="mt-1.5 h-1 w-6 rounded-full bg-white/[0.08]" />
+        <div className="mt-1 h-1 w-4 rounded-full bg-white/[0.08]" />
+      </div>
+      {/* Center foreground sheet */}
+      <div className="relative z-10 flex h-13 w-11 flex-col rounded-md border border-white/[0.2] bg-[#24262b] p-2 shadow-md transition-transform duration-300 ease-out group-hover:-translate-y-1 motion-reduce:transition-none">
+        <div className="flex items-center justify-between">
+          <span className="size-2 rounded-xs bg-indigo-400/80 animate-pulse motion-reduce:animate-none" />
+          <span className="h-1 w-3 rounded-full bg-white/[0.18]" />
+        </div>
+        <div className="mt-2 h-1 w-full rounded-full bg-white/[0.2]" />
+        <div className="mt-1.5 h-1 w-4/5 rounded-full bg-white/[0.12]" />
+        <div className="mt-1.5 h-1 w-3/5 rounded-full bg-white/[0.12]" />
+      </div>
+    </div>
+  );
+}
+
+function EmptyTabState({
+  icon: Icon,
+  visual,
+  title,
+  description,
+}: {
+  icon?: typeof Camera;
+  visual?: ReactNode;
+  title: string;
+  description: string;
+}) {
+  return (
+    <div className="flex flex-1 flex-col items-center justify-center px-4 py-10 text-center">
+      {visual ? (
+        visual
+      ) : Icon ? (
+        <div className="flex size-10 items-center justify-center rounded-full border border-white/[0.08] bg-white/[0.04] text-muted-foreground">
+          <Icon className="size-4.5" strokeWidth={1.75} />
+        </div>
+      ) : null}
+      <p className="mt-3 text-[13px] font-semibold text-foreground">{title}</p>
+      <p className="mt-1 max-w-[16rem] text-[12px] leading-relaxed text-muted-foreground">
+        {description}
+      </p>
+    </div>
+  );
+}
+
+function ResultsLoadingSkeleton({ tab }: { tab: string }) {
+  if (tab === "screenshots") {
+    return (
+      <div className="flex flex-col gap-4">
+        {[0, 1].map((i) => (
+          <div key={i} className="space-y-2">
+            <div className="flex items-center justify-between gap-2 animate-pulse motion-reduce:animate-none">
+              <div className="h-3.5 w-1/2 rounded-sm bg-white/[0.07]" />
+              <div className="h-3 w-10 rounded-sm bg-white/[0.05]" />
+            </div>
+            <ScreenshotSkeleton />
+          </div>
+        ))}
+      </div>
+    );
+  }
+  if (tab === "recordings" || tab === "files") {
+    return (
+      <div className="flex flex-col gap-3 animate-pulse motion-reduce:animate-none">
+        {[0, 1].map((i) => (
+          <div key={i} className="flex items-center gap-3 rounded-lg border border-border/60 bg-white/[0.02] p-3">
+            <div className="size-9 shrink-0 rounded-lg bg-white/[0.06]" />
+            <div className="min-w-0 flex-1 space-y-1.5">
+              <div className="h-3.5 w-2/3 rounded bg-white/[0.07]" />
+              <div className="h-3 w-1/3 rounded bg-white/[0.05]" />
+            </div>
+          </div>
+        ))}
+      </div>
+    );
+  }
+  return (
+    <div className="flex flex-col gap-4 animate-pulse motion-reduce:animate-none">
+      {[0, 1, 2].map((i) => (
+        <div key={i} className="flex gap-3">
+          <div className="mt-0.5 size-4 shrink-0 rounded-full bg-white/[0.07]" />
+          <div className="min-w-0 flex-1 space-y-1.5">
+            <div className="h-3.5 w-1/2 rounded bg-white/[0.07]" />
+            <div className="h-3 w-5/6 rounded bg-white/[0.04]" />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function NodeResultsPanel({
+  node,
+  workflowId,
+  runId,
+  runStatus,
+  steps,
+  onPreviewFile,
+  onClose,
+  onDelete,
+}: {
+  node: RFNode;
+  workflowId?: string;
+  runId?: Id<"runs"> | null;
+  runStatus?: string;
+  steps?: RunStepSummary[];
+  onPreviewFile?: (file: PreviewTarget) => void;
+  onClose: () => void;
+  onDelete: () => void;
+}) {
+  const [activeTab, setActiveTab] = useState<string>("results");
+  const tabListRef = useRef<HTMLDivElement | null>(null);
+  const [canScrollLeft, setCanScrollLeft] = useState(false);
+  const [canScrollRight, setCanScrollRight] = useState(false);
+
+  const updateTabScroll = useCallback(() => {
+    const el = tabListRef.current;
+    if (!el) return;
+    setCanScrollLeft(el.scrollLeft > 2);
+    setCanScrollRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 2);
+  }, []);
+
+  useEffect(() => {
+    updateTabScroll();
+    const el = tabListRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(updateTabScroll);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [updateTabScroll]);
+
+  const scrollTabs = useCallback((direction: "left" | "right") => {
+    const el = tabListRef.current;
+    if (!el) return;
+    el.scrollBy({ left: direction === "left" ? -140 : 140, behavior: "smooth" });
+  }, []);
+  const orderedSteps = useMemo(
+    () => [...(steps ?? [])].sort((a, b) => a.order - b.order),
+    [steps],
+  );
+  const runSummary = useMemo(
+    () => summarizeRun(orderedSteps, runStatus),
+    [orderedSteps, runStatus],
+  );
+  const isTerminal = runStatus === "succeeded" || runStatus === "failed";
+  const screenshotSteps = orderedSteps.filter(
+    (step) => step.artifacts?.screenshotKey || step.artifacts?.lastScreenshotUrl,
+  );
+  const recordingSteps = orderedSteps.filter((step) => step.artifacts?.recordingUrl);
+  const processFileSteps = orderedSteps.filter((step) => step.nodeType === "process-file");
+  const label = node.data.label || nodeLabel("output");
+
+  return (
+    <aside className="flex w-[22rem] shrink-0 flex-col overflow-hidden border-l border-border bg-[#141414] animate-in slide-in-from-right-4 fade-in duration-200 motion-reduce:animate-none">
+      <div className="flex items-center gap-2.5 border-b border-border/60 px-4 py-3">
+        <NodeIcon type="output" variant="tile" className="size-4.5 shrink-0 text-muted-foreground" />
+        <p className="min-w-0 flex-1 truncate text-[13px] font-semibold tracking-[-0.01em] text-foreground">
+          {label}
+        </p>
+        <button
+          type="button"
+          onClick={onClose}
+          className="flex size-7 items-center justify-center rounded-full text-muted-foreground transition-[background-color,color,transform] duration-100 hover:bg-white/[0.06] hover:text-foreground active:scale-[0.95] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+          aria-label="Close panel"
+        >
+          <X className="size-4" />
+        </button>
+      </div>
+
+      <div className="relative border-b border-border/60">
+        {canScrollLeft ? (
+          <div className="pointer-events-none absolute inset-y-0 left-0 z-10 flex items-center bg-gradient-to-r from-[#141414] via-[#141414]/85 to-transparent pr-2 pl-1 backdrop-blur-[2px]">
+            <button
+              type="button"
+              onClick={() => scrollTabs("left")}
+              aria-label="Scroll tabs left"
+              className="pointer-events-auto flex size-6 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-white/[0.08] hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            >
+              <ChevronLeft className="size-3.5" strokeWidth={2} />
+            </button>
+          </div>
+        ) : null}
+
+        <div
+          ref={tabListRef}
+          onScroll={updateTabScroll}
+          role="tablist"
+          aria-label="Run results sections"
+          className="flex items-center gap-1 overflow-x-auto px-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        >
+          {resultPanelTabs.map((tab) => {
+            const isActive = activeTab === tab.id;
+            const TabIcon = tab.icon;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={isActive}
+                onClick={() => setActiveTab(tab.id)}
+                className={cn(
+                  "relative flex shrink-0 items-center gap-1.5 whitespace-nowrap px-2.5 py-2.5 text-xs font-medium transition-colors focus-visible:outline-none",
+                  isActive
+                    ? "font-semibold text-foreground after:absolute after:inset-x-2 after:bottom-0 after:h-[2px] after:rounded-full after:bg-foreground"
+                    : "text-muted-foreground hover:text-foreground/80",
                 )}
-              </>
-            ) : (
-              <p className="text-xs text-muted-foreground">No runs yet for this node.</p>
-            )}
+              >
+                <TabIcon className="size-3.5 shrink-0" strokeWidth={1.75} />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {canScrollRight ? (
+          <div className="pointer-events-none absolute inset-y-0 right-0 z-10 flex items-center bg-gradient-to-l from-[#141414] via-[#141414]/85 to-transparent pr-1 pl-2 backdrop-blur-[2px]">
+            <button
+              type="button"
+              onClick={() => scrollTabs("right")}
+              aria-label="Scroll tabs right"
+              className="pointer-events-auto flex size-6 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-white/[0.08] hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            >
+              <ChevronRight className="size-3.5" strokeWidth={2} />
+            </button>
           </div>
+        ) : null}
+      </div>
+
+      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-4">
+        {runId && steps === undefined ? (
+          <ResultsLoadingSkeleton tab={activeTab} />
+        ) : (
+          <>
+        {activeTab === "results" ? (
+          !isTerminal ? (
+            <EmptyTabState
+              icon={ListChecks}
+              title={runStatus ? "Run in progress" : "No run yet"}
+              description={
+                runStatus
+                  ? "Events will appear here as soon as the workflow finishes."
+                  : "Run the workflow to see a step-by-step summary of what happened."
+              }
+            />
+          ) : runSummary.events.length === 0 ? (
+            <EmptyTabState
+              icon={ListChecks}
+              title="No steps recorded"
+              description="This run finished without any recorded step events."
+            />
+          ) : (
+            <ol aria-label="Workflow run events" className="flex flex-col pl-0.5">
+              {runSummary.events.map((event, index) => (
+                <RunEventRow
+                  key={event.id}
+                  event={event}
+                  isLast={index === runSummary.events.length - 1}
+                />
+              ))}
+            </ol>
+          )
         ) : null}
 
-        {activeTab === "screenshot" ? (
-          <div className="flex flex-col gap-3">
-            {latestRunId && latestStep?.artifacts && (latestStep.artifacts.screenshotKey || latestStep.artifacts.lastScreenshotUrl) ? (
-              <StepScreenshot
-                runId={latestRunId}
-                nodeId={latestStep.nodeId}
-                label={latestStep.label}
-                legacyUrl={latestStep.artifacts.lastScreenshotUrl}
-              />
-            ) : (
-              <p className="text-xs text-muted-foreground">No screenshot captured yet.</p>
-            )}
-            {latestStep?.artifacts?.recordingUrl ? (
-              <a
-                href={latestStep.artifacts.recordingUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex w-fit items-center gap-1.5 rounded-lg border border-border/60 bg-white/[0.03] px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-white/[0.07]"
-              >
-                Open recording
-              </a>
-            ) : null}
-          </div>
+        {activeTab === "screenshots" ? (
+          screenshotSteps.length === 0 || !runId ? (
+            <EmptyTabState
+              icon={Camera}
+              title="No screenshots yet"
+              description={
+                runId
+                  ? "No browser steps captured a screenshot during this run."
+                  : "Run a workflow with a browser step to capture screenshots."
+              }
+            />
+          ) : (
+            <div className="flex flex-col gap-4">
+              {screenshotSteps.map((step) => {
+                const duration = formatStepDurationText(step);
+                return (
+                  <section key={step._id} className="flex flex-col gap-2">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <p className="truncate text-[13px] font-semibold text-foreground">{step.label}</p>
+                      {duration ? (
+                        <span className="shrink-0 text-[12px] tabular-nums text-muted-foreground">
+                          {duration}
+                        </span>
+                      ) : null}
+                    </div>
+                    <StepScreenshot
+                      runId={runId}
+                      nodeId={step.nodeId}
+                      label={step.label}
+                      legacyUrl={step.artifacts?.lastScreenshotUrl}
+                    />
+                  </section>
+                );
+              })}
+            </div>
+          )
         ) : null}
+
+        {activeTab === "recordings" ? (
+          recordingSteps.length === 0 || !runId ? (
+            <EmptyTabState
+              icon={Video}
+              title="No recordings yet"
+              description={
+                runId
+                  ? "No browser session recordings were saved for this run."
+                  : "Run a workflow with a browser step to record the session."
+              }
+            />
+          ) : (
+            <div className="flex flex-col gap-2">
+              {recordingSteps.map((step) => {
+                const duration = formatStepDurationText(step);
+                return (
+                  <StepRecordingCard
+                    key={step._id}
+                    runId={runId}
+                    nodeId={step.nodeId}
+                    label={step.label}
+                    duration={duration}
+                  />
+                );
+              })}
+            </div>
+          )
+        ) : null}
+
+        {activeTab === "files" ? (
+          processFileSteps.length === 0 || !workflowId ? (
+            <EmptyTabState
+              visual={<MultipleFilesIllustration />}
+              title="No output files yet"
+              description={
+                runId
+                  ? "No file-processing steps ran in this workflow."
+                  : "Run a workflow with a Process File step to inspect generated files."
+              }
+            />
+          ) : (
+            <div className="flex flex-col gap-3">
+              {processFileSteps.map((step) => (
+                <ProcessFileResultFiles
+                  key={step._id}
+                  workflowId={workflowId}
+                  nodeId={step.nodeId}
+                  label={step.label}
+                  onPreviewFile={onPreviewFile}
+                />
+              ))}
+            </div>
+          )
+        ) : null}
+          </>
+        )}
       </div>
 
       <div className="border-t border-border/60 px-4 py-3">

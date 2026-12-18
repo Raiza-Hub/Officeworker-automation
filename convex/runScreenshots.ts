@@ -61,3 +61,29 @@ export const getStepScreenshotMeta = internalQuery({
     };
   },
 });
+
+// Internal: run/step ownership + browser session lookup for recording refresh.
+export const getStepRecordingMeta = internalQuery({
+  args: { runId: v.id("runs"), nodeId: v.string() },
+  returns: v.union(
+    v.null(),
+    v.object({
+      ownerSubject: v.string(),
+      sessionId: v.optional(v.string()),
+    }),
+  ),
+  handler: async (ctx, args) => {
+    const run = await ctx.db.get(args.runId);
+    if (!run) return null;
+    const steps = await ctx.db
+      .query("runSteps")
+      .withIndex("by_run", (q) => q.eq("runId", args.runId))
+      .collect();
+    const step = steps.find((s) => s.nodeId === args.nodeId);
+    if (!step) return null;
+    return {
+      ownerSubject: run.ownerSubject,
+      sessionId: step.artifacts?.sessionId,
+    };
+  },
+});

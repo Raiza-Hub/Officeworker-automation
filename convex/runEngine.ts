@@ -1,5 +1,5 @@
 import { v } from "convex/values";
-import { WorkflowManager } from "@convex-dev/workflow";
+import { WorkflowManager, type WorkflowId } from "@convex-dev/workflow";
 // Minimal result validator (mirrors @convex-dev/workpool vResultValidator shape).
 const vResultValidator = v.union(
   v.object({ kind: v.literal("success"), returnValue: v.any() }),
@@ -567,6 +567,51 @@ export const start = mutation({
     );
     await ctx.db.patch(runId, { workflowRunId: String(workflowRunId), updatedAt: Date.now() });
     return runId;
+  },
+});
+
+export const cancel = mutation({
+  args: { runId: v.id("runs") },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const identity = await ctx.auth.getUserIdentity();
+    if (!identity) throw new Error("Unauthenticated");
+    const run = await ctx.db.get(args.runId);
+    if (!run || run.ownerSubject !== identity.subject) {
+      throw new Error("Run not found");
+    }
+    if (run.status !== "queued" && run.status !== "running") {
+      return null;
+    }
+    if (run.workflowRunId) {
+      try {
+        await workflow.cancel(ctx, run.workflowRunId as WorkflowId);
+      } catch {
+        // Workflow may already be finishing; still mark run and open steps canceled.
+      }
+    }
+    const now = Date.now();
+    await ctx.db.patch(args.runId, {
+      status: "failed",
+      error: "Run canceled",
+      finishedAt: now,
+      updatedAt: now,
+    });
+    const steps = await ctx.db
+      .query("runSteps")
+      .withIndex("by_run", (q) => q.eq("runId", args.runId))
+      .collect();
+    for (const step of steps) {
+      if (step.status === "queued" || step.status === "running" || step.status === "awaiting_approval") {
+        await ctx.db.patch(step._id, {
+          status: "failed",
+          error: "Run canceled",
+          finishedAt: now,
+          logs: [...step.logs, "Run canceled by user"],
+        });
+      }
+    }
+    return null;
   },
 });
 

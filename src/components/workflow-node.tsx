@@ -1,18 +1,32 @@
 "use client";
 
 import { useQuery } from "convex/react";
-import { Check, Clock3, MoreVertical, Paperclip, Play, Radio, X, type LucideIcon } from "lucide-react";
+import {
+  AlertTriangle,
+  Check,
+  Clock3,
+  Loader2,
+  Minus,
+  Paperclip,
+  Play,
+  Radio,
+  Repeat,
+  X,
+  type LucideIcon,
+} from "lucide-react";
 import { Handle, Position, type NodeProps } from "@xyflow/react";
 import { api } from "@convex/_generated/api";
 import type { Id } from "@convex/_generated/dataModel";
 import { NodeIcon, nodeLabel } from "@/components/node-icon";
 import { FileTypeIcon } from "@/components/file-type-icon";
 import { useOpenFilePreview } from "@/components/file-preview/file-preview-context";
-import type { WorkflowNodeData, WorkflowNodeType } from "@/lib/workflow-graph";
+import { parseAllowedOrigins } from "@/lib/browser-task";
 import { formatBytes } from "@/lib/file-caps";
 import { cn } from "@/lib/utils";
+import { isGoalBearingType, type CustomInput, type WorkflowNodeData, type WorkflowNodeType } from "@/lib/workflow-graph";
 
 type NodeDataWithPreview = WorkflowNodeData & {
+  inputs?: CustomInput[];
   goal?: string;
   allowedOrigins?: string;
   triggerKind?: string;
@@ -24,21 +38,53 @@ type NodeDataWithPreview = WorkflowNodeData & {
   workflowId?: string;
 };
 
-const statusStyles: Record<string, { ring: string; badge: string; dot: string; label: string }> = {
-  queued: { ring: "", badge: "bg-white/10 text-slate-300", dot: "bg-slate-400", label: "Queued" },
-  running: { ring: "ring-2 ring-amber-400/20 border-amber-400/60", badge: "bg-amber-400/15 text-amber-300", dot: "bg-amber-400 animate-pulse", label: "Running" },
-  awaiting_approval: { ring: "ring-2 ring-violet-400/20 border-violet-400/60", badge: "bg-violet-400/15 text-violet-300", dot: "bg-violet-400 animate-pulse", label: "Needs approval" },
-  succeeded: { ring: "ring-2 ring-emerald-400/20 border-emerald-400/60", badge: "bg-emerald-400/15 text-emerald-300", dot: "bg-emerald-400", label: "Succeeded" },
-  failed: { ring: "ring-2 ring-red-400/20 border-red-400/60", badge: "bg-red-400/15 text-red-300", dot: "bg-red-400", label: "Failed" },
-  rejected: { ring: "ring-2 ring-rose-400/20 border-rose-400/60", badge: "bg-rose-400/15 text-rose-300", dot: "bg-rose-400", label: "Rejected" },
-  skipped: { ring: "border-white/10 opacity-60", badge: "bg-white/10 text-slate-400", dot: "bg-slate-500", label: "Skipped" },
+type StatusBadgeConfig = {
+  pillClass: string;
+  kind: "queued" | "running" | "approval" | "done" | "failed" | "skipped";
+  label: string;
 };
 
-const handleClass = "!size-2.5 !rounded-full !border-2 !border-[#141414]";
+const statusConfig: Record<string, StatusBadgeConfig> = {
+  queued: {
+    pillClass: "bg-white/[0.06] text-zinc-300",
+    kind: "queued",
+    label: "Queued",
+  },
+  running: {
+    pillClass: "bg-amber-500/15 text-amber-300",
+    kind: "running",
+    label: "Running",
+  },
+  awaiting_approval: {
+    pillClass: "bg-violet-500/15 text-violet-300",
+    kind: "approval",
+    label: "Approval",
+  },
+  succeeded: {
+    pillClass: "bg-emerald-500/15 text-emerald-300",
+    kind: "done",
+    label: "Done",
+  },
+  failed: {
+    pillClass: "bg-red-500/15 text-red-300",
+    kind: "failed",
+    label: "Failed",
+  },
+  rejected: {
+    pillClass: "bg-red-500/15 text-red-300",
+    kind: "failed",
+    label: "Rejected",
+  },
+  skipped: {
+    pillClass: "bg-amber-500/15 text-amber-300",
+    kind: "skipped",
+    label: "Skipped",
+  },
+};
 
-function previewFor(type: WorkflowNodeType, data: NodeDataWithPreview): string {
-  if (data.goal?.trim()) return data.goal.trim();
+const handleBase = "!size-2.5 !rounded-full !border-0";
 
+function emptyGoalHint(type: WorkflowNodeType): string {
   switch (type) {
     case "browser-task":
       return "Describe what to do in the browser";
@@ -47,78 +93,179 @@ function previewFor(type: WorkflowNodeType, data: NodeDataWithPreview): string {
     case "llm-step":
       return "Describe what to analyze or write";
     case "condition":
-      return "Describe the condition for this branch";
+      return "Describe the condition to evaluate";
     case "loop":
-      return "Describe what to repeat for each item";
+      return "Describe what to repeat per item";
     case "human-approval":
-      return "Describe what needs review";
+      return "Describe what needs human review";
     case "output":
-      return "Describe the result to return";
+      return "Run the workflow to inspect results";
     default:
       return "";
   }
 }
 
-function FieldChips({ fields }: { fields: WorkflowNodeData["inputs"] }) {
+function getMissingFieldWarnings(
+  type: WorkflowNodeType,
+  data: NodeDataWithPreview,
+  fileMissing: boolean,
+): string[] {
+  const warnings: string[] = [];
+  const inputs = data.inputs ?? [];
+
+  if (type === "input") {
+    if (inputs.length === 0) {
+      warnings.push("No fields");
+    } else {
+      const empty = inputs.filter((i) => String(i.value ?? "").trim() === "");
+      if (empty.length === 1) {
+        warnings.push(`Empty: ${empty[0].label?.trim() || "field"}`);
+      } else if (empty.length > 1) {
+        warnings.push(`${empty.length} empty`);
+      }
+    }
+  }
+
+  if (type === "browser-task") {
+    const empty = inputs.filter((i) => String(i.value ?? "").trim() === "");
+    if (empty.length === 1) {
+      warnings.push(`Empty: ${empty[0].label?.trim() || "field"}`);
+    } else if (empty.length > 1) {
+      warnings.push(`${empty.length} empty`);
+    }
+
+    const hasSecret = inputs.some((i) => i.type === "secret" && String(i.value ?? "").trim() !== "");
+    if (hasSecret && parseAllowedOrigins(String(data.allowedOrigins ?? "")).length === 0) {
+      warnings.push("Needs origin");
+    }
+  }
+
+  if (isGoalBearingType(type) && !data.goal?.trim()) {
+    warnings.push("No instructions");
+  }
+
+  if (type === "file") {
+    if (data.chatAttachmentKey && data.chatAttachmentImportStatus === "failed") {
+      warnings.push("Import failed");
+    } else if (data.chatAttachmentKey && data.chatAttachmentImported === true && fileMissing) {
+      warnings.push("File missing");
+    } else if (!data.chatAttachmentKey && fileMissing) {
+      warnings.push("No file");
+    }
+  }
+
+  return warnings;
+}
+
+function StatusPill({ status }: { status: StatusBadgeConfig }) {
+  return (
+    <span
+      className={cn(
+        "inline-flex shrink-0 items-center gap-1.5 rounded px-1.5 py-0.5 text-[11px] font-medium leading-tight",
+        status.pillClass,
+      )}
+    >
+      {status.kind === "done" ? (
+        <span className="flex size-3.5 shrink-0 items-center justify-center rounded-full bg-emerald-500 text-[#0c0c0e]">
+          <Check className="size-2.5" strokeWidth={3} />
+        </span>
+      ) : status.kind === "failed" ? (
+        <span className="flex size-3.5 shrink-0 items-center justify-center rounded-full bg-red-500 text-[#0c0c0e]">
+          <X className="size-2.5" strokeWidth={3} />
+        </span>
+      ) : status.kind === "skipped" ? (
+        <span className="flex size-3.5 shrink-0 items-center justify-center rounded-full bg-amber-500 text-[#0c0c0e]">
+          <Minus className="size-2.5" strokeWidth={3} />
+        </span>
+      ) : status.kind === "running" ? (
+        <Loader2 className="size-3 shrink-0 animate-spin" strokeWidth={2.25} />
+      ) : (
+        <Clock3 className="size-3 shrink-0" strokeWidth={2.25} />
+      )}
+      <span>{status.label}</span>
+    </span>
+  );
+}
+
+function InputFieldPills({ fields }: { fields: CustomInput[] }) {
   if (fields.length === 0) {
-    return <p className="text-xs text-slate-400">No fields configured</p>;
+    return (
+      <div className="rounded bg-[#111216] px-3 py-2.5 text-[12px] text-zinc-500">
+        No fields configured yet
+      </div>
+    );
   }
 
   return (
     <div className="flex flex-wrap gap-1.5">
-      {fields.slice(0, 3).map((field) => (
-        <span
-          key={field.id}
-          className="inline-flex max-w-full items-center gap-1.5 rounded-sm border border-white/10 bg-white/5 px-2 py-1 text-[11px] font-medium leading-tight text-slate-200"
-          title={field.label || field.type}
-        >
-          <span className="size-1.5 shrink-0 rounded-full bg-slate-500" />
-          <span className="truncate">{field.label || field.type}</span>
-        </span>
-      ))}
-      {fields.length > 3 ? (
-        <span className="rounded-sm border border-white/10 bg-white/5 px-2 py-1 text-[11px] font-medium text-slate-400">
-          +{fields.length - 3}
+      {fields.slice(0, 4).map((field) => {
+        const isEmpty = String(field.value ?? "").trim() === "";
+        return (
+          <span
+            key={field.id}
+            className={cn(
+              "inline-flex max-w-full items-center gap-1.5 rounded-[3px] px-2.5 py-1 text-[11.5px] font-medium leading-tight",
+              isEmpty ? "bg-amber-500/12 text-amber-200" : "bg-[#23252D] text-zinc-200",
+            )}
+            title={field.label || field.type}
+          >
+            <span
+              className={cn(
+                "size-1.5 shrink-0 rounded-full",
+                isEmpty ? "bg-amber-400" : "bg-emerald-400",
+              )}
+            />
+            <span className="truncate">{field.label || field.type}</span>
+          </span>
+        );
+      })}
+      {fields.length > 4 ? (
+        <span className="rounded-[3px] bg-[#23252D] px-2 py-1 text-[11.5px] font-medium text-zinc-400">
+          +{fields.length - 4}
         </span>
       ) : null}
     </div>
   );
 }
 
-function FileNodeCardFile({ workflowId, nodeId, data }: {
-  workflowId: string;
+function FileAttachmentBody({
+  workflowId,
+  nodeId,
+  data,
+}: {
+  workflowId?: string;
   nodeId: string;
   data: NodeDataWithPreview;
 }) {
-  const fileRecord = useQuery(api.files.listForNode, {
-    workflowId: workflowId as Id<"workflows">,
-    nodeId,
-  });
+  const fileRecord = useQuery(
+    api.files.listForNode,
+    workflowId ? { workflowId: workflowId as Id<"workflows">, nodeId } : "skip",
+  );
   const openPreview = useOpenFilePreview();
 
-  if (fileRecord === undefined) {
+  if (workflowId && fileRecord === undefined) {
     return (
-      <div className="flex min-h-9 items-center gap-2 rounded-sm border border-white/10 bg-white/5 px-2.5 py-2" aria-hidden="true">
-        <span className="size-[22px] animate-pulse rounded bg-white/10" />
+      <div className="flex min-h-10 items-center gap-2.5 rounded bg-[#111216] px-3 py-2.5" aria-hidden="true">
+        <span className="size-5 animate-pulse rounded bg-white/10" />
         <span className="h-3.5 w-28 animate-pulse rounded bg-white/10" />
       </div>
     );
   }
 
-  if (fileRecord === null) {
-    const chatFileState = data.chatAttachmentKey
+  if (!fileRecord) {
+    const stateLabel = data.chatAttachmentKey
       ? data.chatAttachmentImported
-        ? "Imported chat file is missing · open node to retry"
+        ? "Imported chat file missing · open node to retry"
         : data.chatAttachmentImportStatus === "failed"
           ? "File import failed · open node to retry"
           : data.chatAttachmentImportStatus === "pending"
-            ? "Adding file from chat…"
+            ? "Importing file from chat…"
             : "Chat file ready to import"
-      : "No file attached yet";
+      : "Drop or upload a file in inspector";
     return (
-      <div className="flex min-h-9 items-center gap-2 rounded-sm border border-white/10 bg-white/5 px-2.5 py-2 text-xs text-slate-300">
-        <Paperclip className="size-3.5 shrink-0" />
-        <span>{chatFileState}</span>
+      <div className="flex min-h-10 items-center gap-2 rounded bg-[#111216] px-3 py-2.5 text-[12px] text-zinc-400">
+        <Paperclip className="size-3.5 shrink-0 text-zinc-500" />
+        <span className="truncate">{stateLabel}</span>
       </div>
     );
   }
@@ -147,19 +294,19 @@ function FileNodeCardFile({ workflowId, nodeId, data }: {
       aria-label={clickable ? `Preview ${fileRecord.name}` : undefined}
       title={clickable ? `Preview ${fileRecord.name}` : undefined}
       className={cn(
-        "flex min-h-9 items-center gap-2 rounded-sm border border-white/10 bg-white/5 px-2.5 py-2 transition-colors",
+        "flex min-h-10 items-center gap-2.5 rounded bg-[#111216] px-3 py-2.5 transition-colors",
         clickable &&
-          "cursor-pointer hover:border-white/25 hover:bg-white/[0.07] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#4388e8]/50",
+          "cursor-pointer hover:bg-[#1b1c22] focus-visible:outline-none focus-visible:bg-[#1b1c22]",
       )}
     >
-      <FileTypeIcon fileName={fileRecord.name} mimeType={latest.mimeType} size={22} />
+      <FileTypeIcon fileName={fileRecord.name} mimeType={latest.mimeType} size={24} />
       <span className="min-w-0 flex-1">
-        <span className="block truncate text-xs font-medium leading-4 text-slate-200">
+        <span className="block truncate text-[12.5px] font-medium leading-4 text-zinc-200">
           {fileRecord.name}
         </span>
-        <span className="mt-1 flex items-center gap-1 text-[10px] leading-none text-slate-400">
+        <span className="mt-0.5 flex items-center gap-1 text-[11px] leading-none text-zinc-400">
           <span className="tabular-nums">v{latest.version}</span>
-          <span className="text-white/15">·</span>
+          <span className="text-zinc-600">·</span>
           <span>{pending ? "Uploading…" : formatBytes(latest.size)}</span>
         </span>
       </span>
@@ -167,7 +314,7 @@ function FileNodeCardFile({ workflowId, nodeId, data }: {
   );
 }
 
-function NodePreview({
+function NodeBody({
   type,
   data,
   nodeId,
@@ -177,37 +324,31 @@ function NodePreview({
   nodeId: string;
 }) {
   const fields = data.inputs ?? [];
-  const origins = data.allowedOrigins
-    ?.split(",")
-    .map((origin) => origin.trim())
-    .filter(Boolean) ?? [];
-  const goal = previewFor(type, data);
+  const origins =
+    data.allowedOrigins
+      ?.split(",")
+      .map((origin) => origin.trim())
+      .filter(Boolean) ?? [];
+  const hasGoal = Boolean(data.goal?.trim());
+  const goalText = hasGoal ? data.goal!.trim() : emptyGoalHint(type);
 
   if (type === "trigger") {
     const isScheduled = data.triggerKind === "schedule";
     const Icon: LucideIcon = isScheduled ? Clock3 : Play;
     return (
-      <div className="flex min-h-9 items-center gap-2 rounded-sm border border-white/10 bg-white/5 px-2.5 py-2 text-xs text-slate-200">
-        <Icon className="size-3.5 shrink-0 text-slate-400" />
-        <span>{isScheduled ? "Runs on a schedule" : "Starts when you run it"}</span>
+      <div className="flex items-center gap-2 rounded bg-[#111216] px-3 py-2.5 text-[12px] text-zinc-300">
+        <Icon className="size-3.5 shrink-0 text-amber-400" />
+        <span>{isScheduled ? "Runs on a schedule" : "Starts manually on run"}</span>
       </div>
     );
   }
 
   if (type === "input") {
-    return <FieldChips fields={fields} />;
+    return <InputFieldPills fields={fields} />;
   }
 
   if (type === "file") {
-    if (data.workflowId) {
-      return <FileNodeCardFile workflowId={data.workflowId} nodeId={nodeId} data={data} />;
-    }
-    return (
-      <div className="flex min-h-9 items-center gap-2 rounded-sm border border-white/10 bg-white/5 px-2.5 py-2 text-xs text-slate-300">
-        <Paperclip className="size-3.5 shrink-0" />
-        <span>No file attached yet</span>
-      </div>
-    );
+    return <FileAttachmentBody workflowId={data.workflowId} nodeId={nodeId} data={data} />;
   }
 
   return (
@@ -217,57 +358,86 @@ function NodePreview({
           {origins.slice(0, 2).map((origin) => (
             <span
               key={origin}
-              className="inline-flex max-w-full items-center gap-1 rounded-sm bg-white/5 px-2 py-1 text-[11px] font-medium text-slate-300"
+              className="inline-flex max-w-full items-center gap-1 rounded-[3px] bg-[#23252D] px-2 py-1 text-[11px] font-medium text-zinc-300"
               title={origin}
             >
-              <Radio className="size-3 shrink-0" />
+              <Radio className="size-3 shrink-0 text-sky-400" />
               <span className="truncate">{origin}</span>
             </span>
           ))}
           {origins.length > 2 ? (
-            <span className="rounded-sm bg-white/5 px-2 py-1 text-[11px] font-medium text-slate-400">+{origins.length - 2}</span>
+            <span className="rounded-[3px] bg-[#23252D] px-2 py-1 text-[11px] font-medium text-zinc-400">
+              +{origins.length - 2}
+            </span>
           ) : null}
         </div>
       ) : null}
-      <div className="rounded-sm border border-white/10 bg-white/5 px-2.5 py-2">
-        <p className={cn("line-clamp-2 text-xs leading-[1.45]", data.goal?.trim() ? "text-slate-200" : "text-slate-400")}>
-          {goal}
+
+      <div className="rounded bg-[#111216] px-3 py-2.5">
+        <p className={cn("line-clamp-2 text-[12.5px] leading-[1.45]", hasGoal ? "text-zinc-200" : "text-zinc-500")}>
+          {goalText}
         </p>
       </div>
-      {type === "browser-task" && fields.length > 0 ? <FieldChips fields={fields} /> : null}
+
+      {type === "browser-task" && fields.length > 0 ? <InputFieldPills fields={fields} /> : null}
+
       {type === "condition" ? (
         <div className="space-y-1.5 pt-0.5">
-          <div className="relative flex items-center justify-between rounded-sm border border-emerald-500/20 bg-emerald-500/[0.06] px-2.5 py-1.5">
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-emerald-300">
-              <Check className="size-3 shrink-0" />
+          <div className="relative flex items-center justify-between rounded bg-emerald-500/[0.1] px-3 py-1.5">
+            <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-emerald-300">
+              <Check className="size-3 shrink-0" strokeWidth={2.5} />
               True
             </span>
-            <span className="text-[10px] text-emerald-300/70">Then</span>
+            <span className="text-[11px] font-medium text-emerald-300/70">Then</span>
             <Handle
               type="source"
               id="true"
               position={Position.Right}
-              className={cn(handleClass, "!-right-3 !bg-emerald-400")}
+              className={cn(handleBase, "!-right-3.5 !bg-emerald-400")}
             />
           </div>
-          <div className="relative flex items-center justify-between rounded-sm border border-rose-500/20 bg-rose-500/[0.06] px-2.5 py-1.5">
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-rose-300">
-              <X className="size-3 shrink-0" />
+          <div className="relative flex items-center justify-between rounded bg-red-500/[0.1] px-3 py-1.5">
+            <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-red-300">
+              <X className="size-3 shrink-0" strokeWidth={2.5} />
               False
             </span>
-            <span className="text-[10px] text-rose-300/70">Else</span>
+            <span className="text-[11px] font-medium text-red-300/70">Else</span>
             <Handle
               type="source"
               id="false"
               position={Position.Right}
-              className={cn(handleClass, "!-right-3 !bg-rose-400")}
+              className={cn(handleBase, "!-right-3.5 !bg-red-400")}
             />
           </div>
         </div>
       ) : type === "loop" ? (
-        <div className="flex gap-1.5 text-[9px] font-semibold uppercase tracking-[0.06em]">
-          <span className="rounded-[3px] bg-blue-400/10 px-1.5 py-0.5 text-blue-300">Each item</span>
-          <span className="rounded-[3px] bg-white/10 px-1.5 py-0.5 text-slate-300">Done</span>
+        <div className="space-y-1.5 pt-0.5">
+          <div className="relative flex items-center justify-between rounded bg-sky-500/[0.1] px-3 py-1.5">
+            <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-sky-300">
+              <Repeat className="size-3 shrink-0" />
+              Each item
+            </span>
+            <span className="text-[11px] font-medium text-sky-300/70">Body</span>
+            <Handle
+              type="source"
+              id="body"
+              position={Position.Right}
+              className={cn(handleBase, "!-right-3.5 !bg-sky-400")}
+            />
+          </div>
+          <div className="relative flex items-center justify-between rounded bg-white/[0.05] px-3 py-1.5">
+            <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-zinc-300">
+              <Check className="size-3 shrink-0 text-zinc-400" strokeWidth={2.5} />
+              Done
+            </span>
+            <span className="text-[11px] font-medium text-zinc-500">After</span>
+            <Handle
+              type="source"
+              id="done"
+              position={Position.Right}
+              className={cn(handleBase, "!-right-3.5 !bg-zinc-400")}
+            />
+          </div>
         </div>
       ) : null}
     </div>
@@ -278,64 +448,70 @@ export function WorkflowNodeCard({ id, type, data, selected }: NodeProps) {
   const nodeType = type as WorkflowNodeType;
   const nodeData = data as NodeDataWithPreview;
   const runStatus = typeof nodeData.runStatus === "string" ? nodeData.runStatus : undefined;
-  const status = runStatus ? statusStyles[runStatus] : undefined;
-  const inputCount = (nodeType === "input" || nodeType === "browser-task")
-    ? (nodeData.inputs?.length ?? 0)
-    : 0;
+  const status = runStatus ? statusConfig[runStatus] : undefined;
+
+  const fileRecord = useQuery(
+    api.files.listForNode,
+    nodeType === "file" && nodeData.workflowId
+      ? { workflowId: nodeData.workflowId as Id<"workflows">, nodeId: id }
+      : "skip",
+  );
+  const fileMissing = nodeType === "file" ? (nodeData.workflowId ? fileRecord === null : true) : false;
+  const warnings = getMissingFieldWarnings(nodeType, nodeData, fileMissing);
 
   return (
     <div
       className={cn(
-        "relative w-[18.5rem] rounded-md border border-white/10 bg-[#141414] text-slate-100 shadow-[0_1px_2px_rgba(0,0,0,0.5),0_12px_28px_-6px_rgba(0,0,0,0.55)] transition-[border-color,box-shadow] duration-150",
-        selected ? "border-[#4388e8] ring-2 ring-[#4388e8]/25" : "hover:border-white/25",
-        !selected && status?.ring,
+        "relative w-[18.75rem] overflow-visible rounded-lg text-zinc-100 transition-[background-color,box-shadow] duration-150",
+        selected
+          ? "bg-[#1F212A] shadow-[0_18px_40px_-10px_rgba(0,0,0,0.85),0_0_24px_-6px_rgba(67,136,232,0.32)]"
+          : "bg-[#17181D] shadow-[0_12px_28px_-10px_rgba(0,0,0,0.75)] hover:bg-[#1B1D23]",
       )}
     >
-      <Handle
-        type="target"
-        position={Position.Left}
-        className={cn(handleClass, "!left-[-5px] !bg-slate-400")}
-      />
+      {nodeType !== "trigger" ? (
+        <Handle
+          type="target"
+          position={Position.Left}
+          className={cn(handleBase, "!-left-[5px] !bg-zinc-400")}
+        />
+      ) : null}
 
-      <div className="flex items-center gap-2.5 px-3 py-2.5">
-        <NodeIcon type={nodeType} variant="bare" className="size-4 text-slate-100" />
+      <div className="flex items-center gap-2.5 px-3.5 pt-3 pb-2.5">
+        <NodeIcon type={nodeType} variant="panel" className="size-3.5" chipClassName="size-7 rounded-md" />
         <div className="min-w-0 flex-1">
-          <div className="flex min-w-0 items-center gap-1.5">
-            <p className="truncate text-[13px] font-semibold leading-5 text-slate-100">
-              {nodeData.label || nodeLabel(nodeType)}
-            </p>
-            {status ? (
-              <span className={cn("inline-flex shrink-0 items-center gap-1 rounded-[3px] px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-[0.06em] leading-none", status.badge)}>
-                <span className={cn("size-1.5 rounded-full", status.dot)} />
-                {status.label}
-              </span>
-            ) : null}
-          </div>
+          <p className="truncate text-[13.5px] font-semibold leading-4 tracking-[-0.01em] text-zinc-100">
+            {nodeData.label || nodeLabel(nodeType)}
+          </p>
+          <p className="mt-1 text-[11px] font-medium leading-none text-zinc-400">
+            {nodeLabel(nodeType)}
+          </p>
         </div>
-        <MoreVertical aria-hidden="true" className="size-4 shrink-0 text-slate-500" />
       </div>
 
-      <div className="px-3 pb-2.5">
-        <NodePreview type={nodeType} data={nodeData} nodeId={id} />
+      <div className="px-3.5 pb-3">
+        <NodeBody type={nodeType} data={nodeData} nodeId={id} />
+
+        {warnings.length > 0 || status ? (
+          <div className="mt-2.5 flex items-center justify-between gap-2">
+            {warnings.length > 0 ? (
+              <span className="inline-flex min-w-0 items-center gap-1.5 rounded bg-amber-500/[0.12] px-2 py-0.5 text-[11px] font-medium text-amber-300">
+                <AlertTriangle className="size-3 shrink-0 text-amber-400" />
+                <span className="truncate">{warnings[0]}</span>
+              </span>
+            ) : (
+              <span />
+            )}
+            {status ? <StatusPill status={status} /> : null}
+          </div>
+        ) : null}
       </div>
 
-      <div className="flex min-h-8 items-center justify-between border-t border-white/5 px-3 text-[10px] font-medium text-slate-400">
-        <span className="inline-flex items-center gap-1.5">
-          <Clock3 className="size-3" />
-          {status ? `Latest run · ${status.label}` : "No runs yet"}
-        </span>
-        {inputCount > 0 ? <span>{inputCount} {inputCount === 1 ? "field" : "fields"}</span> : null}
-      </div>
-
-      {nodeType === "condition" ? null : nodeType === "loop" ? (
-        <>
-          <Handle type="source" id="body" position={Position.Right} style={{ top: "38%" }} className={cn(handleClass, "!bg-blue-500")} />
-          <Handle type="source" id="done" position={Position.Right} style={{ top: "68%" }} className={cn(handleClass, "!bg-slate-400")} />
-          <div className="pointer-events-none absolute right-3 top-[34%] text-[9px] font-semibold uppercase tracking-[0.06em] text-blue-300">body</div>
-          <div className="pointer-events-none absolute right-3 top-[64%] text-[9px] font-semibold uppercase tracking-[0.06em] text-slate-400">done</div>
-        </>
-      ) : (
-        <Handle type="source" position={Position.Right} className={cn(handleClass, "!bg-blue-500")} />
+      {nodeType === "condition" || nodeType === "loop" ? null : (
+        <Handle
+          type="source"
+          position={Position.Right}
+          className={cn(handleBase, "!-right-[5px] !bg-[#4388E8]")}
+        />
       )}
     </div>
   );
